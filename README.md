@@ -1,5 +1,23 @@
 # Deck homepage
 
+A personal homepage for RSS reading, tasks, daily moments, reminders, content collection, and quick access to notes.
+
+Requires Obsidian 1.7.2 or later. The current interface is primarily in Chinese.
+
+- Read RSS feeds and save selected articles as Markdown notes.
+- Collect tasks from existing notes and archive completed tasks.
+- Capture daily moments with titles and images.
+- Save web content or pasted text as notes.
+- Set reminders and open daily or recent notes.
+
+Feed URLs are stored in a Markdown note for syncing with your vault. Fetching feeds and extracting web content makes network requests to the source sites. News content is saved only when you choose to save it. Reminders require the app to be running; mobile background delivery is not guaranteed.
+
+### Installation
+
+Download `main.js`, `manifest.json`, and `styles.css` from the latest release into `.obsidian/plugins/deck-home/`, then enable Deck homepage in Community plugins. Alternatively, use BRAT with this repository URL. To build from source, run `npm ci` and `npm run build`.
+
+## 中文说明
+
 一个面向个人使用的轻量 Obsidian 首页插件。
 
 ## 相关链接

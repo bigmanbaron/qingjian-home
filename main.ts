@@ -1,5 +1,6 @@
 import {
   App,
+  Component,
   FuzzySuggestModal,
   htmlToMarkdown,
   ItemView,
@@ -17,6 +18,15 @@ import {
   normalizePath,
   requestUrl
 } from "obsidian";
+
+function reportAsyncError(error: unknown): void {
+  console.error("Deck homepage operation failed", error);
+  new Notice("操作未完成，请重试。详情请查看开发者控制台。");
+}
+
+function asyncEvent<T extends Event>(handler: (event: T) => Promise<void>): (event: T) => void {
+  return (event) => { void handler(event).catch(reportAsyncError); };
+}
 
 const VIEW_TYPE = "qingjian-home-view";
 
@@ -259,6 +269,7 @@ class RssReaderModal extends Modal {
   private plugin: QingjianHomePlugin;
   private article: RssArticle;
   private onSaved?: () => void;
+  private renderComponent?: Component;
 
   constructor(app: App, plugin: QingjianHomePlugin, article: RssArticle, onSaved?: () => void) {
     super(app);
@@ -268,6 +279,9 @@ class RssReaderModal extends Modal {
   }
 
   onOpen(): void {
+    this.renderComponent?.unload();
+    this.renderComponent = new Component();
+    this.renderComponent.load();
     this.modalEl.addClass("qj-rss-reader-modal");
     this.titleEl.setText(this.article.title);
     const meta = this.contentEl.createDiv({ cls: "qj-muted qj-rss-reader-meta" });
@@ -277,21 +291,30 @@ class RssReaderModal extends Modal {
     original.addEventListener("click", () => window.open(this.article.link, "_blank", "noopener,noreferrer"));
     const save = actions.createEl("button", { text: this.article.saved ? "已收藏" : "收藏", cls: "qj-primary" });
     save.disabled = this.article.saved;
-    save.addEventListener("click", async () => {
+    save.addEventListener("click", asyncEvent(async () => {
       await this.plugin.saveRssArticle(this.article);
       save.setText("已收藏");
       save.disabled = true;
       this.onSaved?.();
-    });
+    }));
     const reader = this.contentEl.createDiv({ cls: "qj-rss-reader-content" });
     reader.createDiv({ text: "正在读取完整内容…", cls: "qj-empty" });
-    void this.loadContent(reader);
+    void this.loadContent(reader, this.renderComponent).catch(reportAsyncError);
   }
 
-  private async loadContent(container: HTMLElement): Promise<void> {
+  onClose(): void {
+    this.renderComponent?.unload();
+    this.renderComponent = undefined;
+    this.contentEl.empty();
+  }
+
+  private async loadContent(container: HTMLElement, component: Component): Promise<void> {
     const content = await this.plugin.getRssArticleContent(this.article);
+    if (this.renderComponent !== component) return;
     container.empty();
-    await MarkdownRenderer.render(this.app, content, container, "", this.plugin);
+    await MarkdownRenderer.render(this.app, content, container, "", component);
+    // A renderer may finish after the modal closes; unload its late children too.
+    if (this.renderComponent !== component) component.unload();
   }
 }
 
@@ -321,12 +344,12 @@ class RssFeedModal extends Modal {
     const toolbar = this.contentEl.createDiv({ cls: "qj-rss-feed-modal-toolbar" });
     toolbar.createDiv({ text: this.feed.url, cls: "qj-muted qj-rss-feed-url" });
     const refresh = toolbar.createEl("button", { text: "刷新" });
-    refresh.addEventListener("click", async () => {
+    refresh.addEventListener("click", asyncEvent(async () => {
       refresh.disabled = true;
       refresh.setText("刷新中…");
       await this.plugin.refreshRssFeed(this.feed.id);
       this.renderArticles();
-    });
+    }));
     const list = this.contentEl.createDiv({ cls: "qj-rss-feed-articles" });
     const articles = this.plugin.data.rssArticles
       .filter((article) => article.feedId === this.feed.id)
@@ -345,10 +368,10 @@ class RssFeedModal extends Modal {
       });
       const remove = row.createEl("button", { text: "×", cls: "qj-rss-feed-article-remove" });
       remove.setAttr("aria-label", `删除 ${article.title}`);
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         await this.plugin.dismissRssArticle(article);
         this.renderArticles();
-      });
+      }));
     });
   }
 }
@@ -422,7 +445,7 @@ class CuratedRssModal extends Modal {
 
     const actions = this.contentEl.createDiv({ cls: "qj-inline-actions qj-rss-curated-actions" });
     const add = actions.createEl("button", { text: "添加所选", cls: "qj-primary" });
-    add.addEventListener("click", async () => {
+    add.addEventListener("click", asyncEvent(async () => {
       if (!selected.size) {
         new Notice("请先勾选内容源");
         return;
@@ -431,7 +454,7 @@ class CuratedRssModal extends Modal {
       add.setText("添加中…");
       await this.plugin.addCuratedRssSources([...selected], rssHubInput.value.trim());
       this.close();
-    });
+    }));
   }
 }
 
@@ -509,7 +532,7 @@ class QingjianHomeView extends ItemView {
     const heading = card.createDiv({ cls: "qj-card-heading" });
     const text = heading.createDiv();
     text.createEl("h2", { text: title });
-    if (subtitle) text.createEl("span", { text: subtitle });
+    if (subtitle) text.createSpan({ text: subtitle });
     return card;
   }
 
@@ -522,7 +545,7 @@ class QingjianHomeView extends ItemView {
     const feedInput = addRow.createEl("input", { type: "url", placeholder: "粘贴 RSS / Atom 订阅地址…" });
     this.bindDraft(feedInput, "rss-feed-url");
     const addButton = addRow.createEl("button", { text: "订阅", cls: "qj-primary" });
-    addButton.addEventListener("click", async () => {
+    addButton.addEventListener("click", asyncEvent(async () => {
       const url = feedInput.value.trim();
       if (!url) return;
       addButton.disabled = true;
@@ -534,7 +557,7 @@ class QingjianHomeView extends ItemView {
         addButton.disabled = false;
         addButton.setText("订阅");
       }
-    });
+    }));
 
     const categoryFilters = card.createDiv({ cls: "qj-filters qj-rss-category-filters" });
     const selectedCategories = new Set(this.plugin.data.selectedRssCategories);
@@ -564,11 +587,11 @@ class QingjianHomeView extends ItemView {
     curatedSources.addEventListener("click", () => this.plugin.openCuratedRssLibrary());
     const refresh = toolbar.createEl("button", { text: "刷新全部" });
     refresh.disabled = !this.plugin.data.rssFeeds.length;
-    refresh.addEventListener("click", async () => {
+    refresh.addEventListener("click", asyncEvent(async () => {
       refresh.disabled = true;
       refresh.setText("刷新中…");
       await this.plugin.refreshAllRssFeeds();
-    });
+    }));
 
     const list = card.createDiv({ cls: "qj-rss-list" });
     const articles = this.selectRssHomeArticles();
@@ -700,16 +723,16 @@ class QingjianHomeView extends ItemView {
       const row = list.createDiv({ cls: `qj-list-item${task.completed ? " is-complete" : ""}` });
       const checkbox = row.createEl("input", { type: "checkbox" });
       checkbox.checked = task.completed;
-      checkbox.addEventListener("change", async () => {
+      checkbox.addEventListener("change", asyncEvent(async () => {
         if (checkbox.checked) await this.plugin.completeTask(task);
-      });
+      }));
       const priority = row.createEl("button", {
         text: task.priority === "urgent" ? "急" : "缓",
         cls: `qj-priority ${task.priority === "urgent" ? "qj-urgent" : "qj-later"}`
       });
-      priority.addEventListener("click", async () => {
+      priority.addEventListener("click", asyncEvent(async () => {
         await this.plugin.updateTask(task, { priority: task.priority === "urgent" ? "later" : "urgent" });
-      });
+      }));
       const body = row.createDiv({ cls: "qj-task-body" });
       const taskText = body.createEl("button", { text: task.text, cls: "qj-item-text qj-task-link" });
       taskText.setAttr("title", `打开来源：${task.path}`);
@@ -717,9 +740,9 @@ class QingjianHomeView extends ItemView {
       body.createDiv({ text: `创建 ${task.createdDate}`, cls: "qj-muted qj-task-date" });
       const remove = row.createEl("button", { text: "×", cls: "qj-icon-button" });
       remove.setAttr("aria-label", "删除待办");
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         await this.plugin.deleteTask(task);
-      });
+      }));
     });
 
     if (this.showCompletedTasks) {
@@ -730,7 +753,7 @@ class QingjianHomeView extends ItemView {
         row.createSpan({ text: "✓", cls: "qj-completed-check" });
         const body = row.createDiv({ cls: "qj-task-body" });
         body.createDiv({ text: task.text, cls: "qj-item-text" });
-        body.createDiv({ text: `创建 ${task.createdDate}　完成 ${task.completedDate}`, cls: "qj-muted qj-task-date" });
+        body.createDiv({ text: `创建 ${task.createdDate} 完成 ${task.completedDate}`, cls: "qj-muted qj-task-date" });
       });
     }
   }
@@ -752,7 +775,7 @@ class QingjianHomeView extends ItemView {
     const addImage = imageRow.createEl("button", { text: "添加图片" });
     imageRow.createSpan({ text: "自动压缩后保存", cls: "qj-muted" });
     addImage.addEventListener("click", () => imageInput.click());
-    imageInput.addEventListener("change", async () => {
+    imageInput.addEventListener("change", asyncEvent(async () => {
       const files = Array.from(imageInput.files ?? []);
       if (!files.length) return;
       addImage.disabled = true;
@@ -768,7 +791,7 @@ class QingjianHomeView extends ItemView {
         imageInput.value = "";
         addImage.disabled = false;
       }
-    });
+    }));
     const controls = card.createDiv({ cls: "qj-entry-row" });
     const pathInput = controls.createEl("input", {
       type: "text",
@@ -784,7 +807,7 @@ class QingjianHomeView extends ItemView {
       }).open();
     });
     const save = controls.createEl("button", { text: "记下", cls: "qj-primary" });
-    save.addEventListener("click", async () => {
+    save.addEventListener("click", asyncEvent(async () => {
       const text = textarea.value.trim();
       if (!text) return;
       this.plugin.data.moments.unshift({
@@ -796,7 +819,7 @@ class QingjianHomeView extends ItemView {
       });
       this.clearDraft("moment-title", "moment-text", "moment-path");
       await this.plugin.persist();
-    });
+    }));
 
     const list = card.createDiv({ cls: "qj-list" });
     if (!this.plugin.data.moments.length) this.emptyState(list, "今天还没有记录瞬间");
@@ -811,10 +834,10 @@ class QingjianHomeView extends ItemView {
       const archive = actions.createEl("button", { text: "归档" });
       archive.addEventListener("click", () => void this.plugin.archiveMoment(moment));
       const remove = actions.createEl("button", { text: "删除" });
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         this.plugin.data.moments = this.plugin.data.moments.filter((entry) => entry.id !== moment.id);
         await this.plugin.persist();
-      });
+      }));
     });
   }
 
@@ -833,7 +856,7 @@ class QingjianHomeView extends ItemView {
     repeat.createEl("option", { text: "每周", value: "weekly" });
     this.bindDraft(repeat, "reminder-repeat", "none");
     const add = timeRow.createEl("button", { text: "添加", cls: "qj-primary" });
-    add.addEventListener("click", async () => {
+    add.addEventListener("click", asyncEvent(async () => {
       const text = textInput.value.trim();
       const dueAt = new Date(timeInput.value).getTime();
       if (!text || Number.isNaN(dueAt)) {
@@ -843,7 +866,7 @@ class QingjianHomeView extends ItemView {
       this.plugin.data.reminders.push({ id: uid(), text, dueAt, repeat: repeat.value as Repeat, completed: false });
       this.clearDraft("reminder-text", "reminder-time", "reminder-repeat");
       await this.plugin.persist();
-    });
+    }));
 
     const list = card.createDiv({ cls: "qj-list" });
     if (!pending.length) this.emptyState(list, "暂无提醒");
@@ -853,16 +876,16 @@ class QingjianHomeView extends ItemView {
       item.createDiv({ text: `${displayTime(reminder.dueAt)}${reminder.repeat === "daily" ? " · 每天" : reminder.repeat === "weekly" ? " · 每周" : ""}`, cls: "qj-muted" });
       const actions = item.createDiv({ cls: "qj-inline-actions" });
       const done = actions.createEl("button", { text: "完成" });
-      done.addEventListener("click", async () => {
+      done.addEventListener("click", asyncEvent(async () => {
         reminder.completed = true;
         await this.plugin.persist();
-      });
+      }));
       const snooze = actions.createEl("button", { text: "稍后 10 分钟" });
-      snooze.addEventListener("click", async () => {
+      snooze.addEventListener("click", asyncEvent(async () => {
         reminder.dueAt = Date.now() + 600_000;
         reminder.lastNotifiedAt = undefined;
         await this.plugin.persist();
-      });
+      }));
     });
   }
 
@@ -896,7 +919,7 @@ class QingjianHomeView extends ItemView {
     this.bindDraft(contentInput, "quality-content");
     const status = card.createDiv({ cls: "qj-muted qj-quality-status" });
 
-    extract.addEventListener("click", async () => {
+    extract.addEventListener("click", asyncEvent(async () => {
       const url = linkInput.value.trim();
       if (!url) {
         new Notice("请先输入链接");
@@ -920,18 +943,18 @@ class QingjianHomeView extends ItemView {
         extract.disabled = false;
         extract.setText("提取");
       }
-    });
+    }));
 
     const actions = card.createDiv({ cls: "qj-inline-actions" });
     const save = actions.createEl("button", { text: "保存为笔记", cls: "qj-primary" });
-    save.addEventListener("click", async () => {
+    save.addEventListener("click", asyncEvent(async () => {
       const content = contentInput.value.trim();
       if (!content) {
         new Notice("请先提取或粘贴内容");
         return;
       }
       await this.plugin.saveQualityContent(titleInput.value.trim(), content);
-    });
+    }));
   }
 
   private renderRecent(parent: HTMLElement): void {
@@ -968,11 +991,11 @@ class QingjianSettingTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Deck homepage 设置" });
+    new Setting(containerEl).setName("首页设置").setHeading();
 
     new Setting(containerEl)
       .setName("启动时打开首页")
-      .setDesc("Obsidian 启动并完成布局后打开 Deck homepage。")
+      .setDesc("启动并完成布局后打开首页。")
       .addToggle((toggle) => toggle
         .setValue(this.plugin.data.settings.openOnStartup)
         .onChange(async (value) => {
@@ -1044,7 +1067,7 @@ class QingjianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("日记文件夹")
-      .setDesc("日记文件名固定为 YYYY-MM-DD.md；留空则保存在库根目录。")
+      .setDesc("日记文件名按年、月、日命名；留空则保存在库根目录。")
       .addText((text) => text
         .setValue(this.plugin.data.settings.dailyNotesFolder)
         .onChange(async (value) => {
@@ -1086,8 +1109,8 @@ export default class QingjianHomePlugin extends Plugin {
     };
 
     this.registerView(VIEW_TYPE, (leaf) => new QingjianHomeView(leaf, this));
-    this.addRibbonIcon("home", "打开 Deck homepage", () => void this.openHome());
-    this.addCommand({ id: "open-home", name: "打开 Deck homepage", callback: () => void this.openHome() });
+    this.addRibbonIcon("home", "打开首页", () => void this.openHome());
+    this.addCommand({ id: "open-home", name: "打开首页", callback: () => void this.openHome() });
     this.addSettingTab(new QingjianSettingTab(this.app, this));
     this.loadReadingPositions();
 
@@ -1128,6 +1151,8 @@ export default class QingjianHomePlugin extends Plugin {
   }
 
   onunload(): void {
+    if (this.taskScanTimer !== undefined) window.clearTimeout(this.taskScanTimer);
+    if (this.rssSyncTimer !== undefined) window.clearTimeout(this.rssSyncTimer);
     if (this.readingPositionSaveTimer !== undefined) window.clearTimeout(this.readingPositionSaveTimer);
     if (this.readingPositionRestoreTimer !== undefined) window.clearTimeout(this.readingPositionRestoreTimer);
     this.saveReadingPositions();
@@ -1199,7 +1224,7 @@ export default class QingjianHomePlugin extends Plugin {
       leaf = this.app.workspace.getLeaf(true);
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     if (alreadyOpen && this.data.rssFeeds.length) void this.refreshAllRssFeeds(false);
   }
 
@@ -1432,7 +1457,7 @@ export default class QingjianHomePlugin extends Plugin {
       "> 此文件由 Deck homepage 管理，用于在 Windows 与 iOS 之间同步订阅地址。",
       "",
       ...this.data.rssFeeds.map((feed) => {
-        const label = feed.title.replace(/[\[\]]/g, "").trim() || feed.url;
+        const label = feed.title.replace(/[[\]]/g, "").trim() || feed.url;
         const metadata = encodeURIComponent(JSON.stringify({
           id: feed.id,
           title: feed.title,
@@ -1697,7 +1722,7 @@ export default class QingjianHomePlugin extends Plugin {
         element.src = objectUrl;
       });
       const scale = Math.min(1, 2560 / Math.max(image.naturalWidth, image.naturalHeight));
-      const canvas = document.createElement("canvas");
+      const canvas = createEl("canvas");
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
       const context = canvas.getContext("2d");

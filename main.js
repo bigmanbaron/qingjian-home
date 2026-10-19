@@ -23,6 +23,15 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
+function reportAsyncError(error) {
+  console.error("Deck homepage operation failed", error);
+  new import_obsidian.Notice("\u64CD\u4F5C\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u8BD5\u3002\u8BE6\u60C5\u8BF7\u67E5\u770B\u5F00\u53D1\u8005\u63A7\u5236\u53F0\u3002");
+}
+function asyncEvent(handler) {
+  return (event) => {
+    void handler(event).catch(reportAsyncError);
+  };
+}
 var VIEW_TYPE = "qingjian-home-view";
 var RSS_CATEGORIES = [
   { id: "seo", label: "SEO" },
@@ -145,6 +154,10 @@ var RssReaderModal = class extends import_obsidian.Modal {
     this.onSaved = onSaved;
   }
   onOpen() {
+    var _a;
+    (_a = this.renderComponent) == null ? void 0 : _a.unload();
+    this.renderComponent = new import_obsidian.Component();
+    this.renderComponent.load();
     this.modalEl.addClass("qj-rss-reader-modal");
     this.titleEl.setText(this.article.title);
     const meta = this.contentEl.createDiv({ cls: "qj-muted qj-rss-reader-meta" });
@@ -154,21 +167,29 @@ var RssReaderModal = class extends import_obsidian.Modal {
     original.addEventListener("click", () => window.open(this.article.link, "_blank", "noopener,noreferrer"));
     const save = actions.createEl("button", { text: this.article.saved ? "\u5DF2\u6536\u85CF" : "\u6536\u85CF", cls: "qj-primary" });
     save.disabled = this.article.saved;
-    save.addEventListener("click", async () => {
-      var _a;
+    save.addEventListener("click", asyncEvent(async () => {
+      var _a2;
       await this.plugin.saveRssArticle(this.article);
       save.setText("\u5DF2\u6536\u85CF");
       save.disabled = true;
-      (_a = this.onSaved) == null ? void 0 : _a.call(this);
-    });
+      (_a2 = this.onSaved) == null ? void 0 : _a2.call(this);
+    }));
     const reader = this.contentEl.createDiv({ cls: "qj-rss-reader-content" });
     reader.createDiv({ text: "\u6B63\u5728\u8BFB\u53D6\u5B8C\u6574\u5185\u5BB9\u2026", cls: "qj-empty" });
-    void this.loadContent(reader);
+    void this.loadContent(reader, this.renderComponent).catch(reportAsyncError);
   }
-  async loadContent(container) {
+  onClose() {
+    var _a;
+    (_a = this.renderComponent) == null ? void 0 : _a.unload();
+    this.renderComponent = void 0;
+    this.contentEl.empty();
+  }
+  async loadContent(container, component) {
     const content = await this.plugin.getRssArticleContent(this.article);
+    if (this.renderComponent !== component) return;
     container.empty();
-    await import_obsidian.MarkdownRenderer.render(this.app, content, container, "", this.plugin);
+    await import_obsidian.MarkdownRenderer.render(this.app, content, container, "", component);
+    if (this.renderComponent !== component) component.unload();
   }
 };
 var RssFeedModal = class extends import_obsidian.Modal {
@@ -192,12 +213,12 @@ var RssFeedModal = class extends import_obsidian.Modal {
     const toolbar = this.contentEl.createDiv({ cls: "qj-rss-feed-modal-toolbar" });
     toolbar.createDiv({ text: this.feed.url, cls: "qj-muted qj-rss-feed-url" });
     const refresh = toolbar.createEl("button", { text: "\u5237\u65B0" });
-    refresh.addEventListener("click", async () => {
+    refresh.addEventListener("click", asyncEvent(async () => {
       refresh.disabled = true;
       refresh.setText("\u5237\u65B0\u4E2D\u2026");
       await this.plugin.refreshRssFeed(this.feed.id);
       this.renderArticles();
-    });
+    }));
     const list = this.contentEl.createDiv({ cls: "qj-rss-feed-articles" });
     const articles = this.plugin.data.rssArticles.filter((article) => article.feedId === this.feed.id).sort((a, b) => b.publishedAt - a.publishedAt);
     if (!articles.length) list.createDiv({ text: "\u8FD9\u4E2A\u8BA2\u9605\u6E90\u6682\u65F6\u6CA1\u6709\u6587\u7AE0", cls: "qj-empty" });
@@ -214,10 +235,10 @@ var RssFeedModal = class extends import_obsidian.Modal {
       });
       const remove = row.createEl("button", { text: "\xD7", cls: "qj-rss-feed-article-remove" });
       remove.setAttr("aria-label", `\u5220\u9664 ${article.title}`);
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         await this.plugin.dismissRssArticle(article);
         this.renderArticles();
-      });
+      }));
     });
   }
 };
@@ -280,7 +301,7 @@ var CuratedRssModal = class extends import_obsidian.Modal {
     });
     const actions = this.contentEl.createDiv({ cls: "qj-inline-actions qj-rss-curated-actions" });
     const add = actions.createEl("button", { text: "\u6DFB\u52A0\u6240\u9009", cls: "qj-primary" });
-    add.addEventListener("click", async () => {
+    add.addEventListener("click", asyncEvent(async () => {
       if (!selected.size) {
         new import_obsidian.Notice("\u8BF7\u5148\u52FE\u9009\u5185\u5BB9\u6E90");
         return;
@@ -289,7 +310,7 @@ var CuratedRssModal = class extends import_obsidian.Modal {
       add.setText("\u6DFB\u52A0\u4E2D\u2026");
       await this.plugin.addCuratedRssSources([...selected], rssHubInput.value.trim());
       this.close();
-    });
+    }));
   }
 };
 var QingjianHomeView = class extends import_obsidian.ItemView {
@@ -355,7 +376,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const heading = card.createDiv({ cls: "qj-card-heading" });
     const text = heading.createDiv();
     text.createEl("h2", { text: title });
-    if (subtitle) text.createEl("span", { text: subtitle });
+    if (subtitle) text.createSpan({ text: subtitle });
     return card;
   }
   renderRss(parent) {
@@ -366,7 +387,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const feedInput = addRow.createEl("input", { type: "url", placeholder: "\u7C98\u8D34 RSS / Atom \u8BA2\u9605\u5730\u5740\u2026" });
     this.bindDraft(feedInput, "rss-feed-url");
     const addButton = addRow.createEl("button", { text: "\u8BA2\u9605", cls: "qj-primary" });
-    addButton.addEventListener("click", async () => {
+    addButton.addEventListener("click", asyncEvent(async () => {
       const url = feedInput.value.trim();
       if (!url) return;
       addButton.disabled = true;
@@ -378,7 +399,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
         addButton.disabled = false;
         addButton.setText("\u8BA2\u9605");
       }
-    });
+    }));
     const categoryFilters = card.createDiv({ cls: "qj-filters qj-rss-category-filters" });
     const selectedCategories = new Set(this.plugin.data.selectedRssCategories);
     RSS_CATEGORIES.forEach(({ id, label }) => {
@@ -406,11 +427,11 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     curatedSources.addEventListener("click", () => this.plugin.openCuratedRssLibrary());
     const refresh = toolbar.createEl("button", { text: "\u5237\u65B0\u5168\u90E8" });
     refresh.disabled = !this.plugin.data.rssFeeds.length;
-    refresh.addEventListener("click", async () => {
+    refresh.addEventListener("click", asyncEvent(async () => {
       refresh.disabled = true;
       refresh.setText("\u5237\u65B0\u4E2D\u2026");
       await this.plugin.refreshAllRssFeeds();
-    });
+    }));
     const list = card.createDiv({ cls: "qj-rss-list" });
     const articles = this.selectRssHomeArticles();
     if (!articles.length) {
@@ -532,16 +553,16 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       const row = list.createDiv({ cls: `qj-list-item${task.completed ? " is-complete" : ""}` });
       const checkbox = row.createEl("input", { type: "checkbox" });
       checkbox.checked = task.completed;
-      checkbox.addEventListener("change", async () => {
+      checkbox.addEventListener("change", asyncEvent(async () => {
         if (checkbox.checked) await this.plugin.completeTask(task);
-      });
+      }));
       const priority = row.createEl("button", {
         text: task.priority === "urgent" ? "\u6025" : "\u7F13",
         cls: `qj-priority ${task.priority === "urgent" ? "qj-urgent" : "qj-later"}`
       });
-      priority.addEventListener("click", async () => {
+      priority.addEventListener("click", asyncEvent(async () => {
         await this.plugin.updateTask(task, { priority: task.priority === "urgent" ? "later" : "urgent" });
-      });
+      }));
       const body = row.createDiv({ cls: "qj-task-body" });
       const taskText = body.createEl("button", { text: task.text, cls: "qj-item-text qj-task-link" });
       taskText.setAttr("title", `\u6253\u5F00\u6765\u6E90\uFF1A${task.path}`);
@@ -549,9 +570,9 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       body.createDiv({ text: `\u521B\u5EFA ${task.createdDate}`, cls: "qj-muted qj-task-date" });
       const remove = row.createEl("button", { text: "\xD7", cls: "qj-icon-button" });
       remove.setAttr("aria-label", "\u5220\u9664\u5F85\u529E");
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         await this.plugin.deleteTask(task);
-      });
+      }));
     });
     if (this.showCompletedTasks) {
       const completedList = card.createDiv({ cls: "qj-completed-list" });
@@ -561,7 +582,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
         row.createSpan({ text: "\u2713", cls: "qj-completed-check" });
         const body = row.createDiv({ cls: "qj-task-body" });
         body.createDiv({ text: task.text, cls: "qj-item-text" });
-        body.createDiv({ text: `\u521B\u5EFA ${task.createdDate}\u3000\u5B8C\u6210 ${task.completedDate}`, cls: "qj-muted qj-task-date" });
+        body.createDiv({ text: `\u521B\u5EFA ${task.createdDate} \u5B8C\u6210 ${task.completedDate}`, cls: "qj-muted qj-task-date" });
       });
     }
   }
@@ -582,7 +603,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const addImage = imageRow.createEl("button", { text: "\u6DFB\u52A0\u56FE\u7247" });
     imageRow.createSpan({ text: "\u81EA\u52A8\u538B\u7F29\u540E\u4FDD\u5B58", cls: "qj-muted" });
     addImage.addEventListener("click", () => imageInput.click());
-    imageInput.addEventListener("change", async () => {
+    imageInput.addEventListener("change", asyncEvent(async () => {
       var _a;
       const files = Array.from((_a = imageInput.files) != null ? _a : []);
       if (!files.length) return;
@@ -599,7 +620,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
         imageInput.value = "";
         addImage.disabled = false;
       }
-    });
+    }));
     const controls = card.createDiv({ cls: "qj-entry-row" });
     const pathInput = controls.createEl("input", {
       type: "text",
@@ -615,7 +636,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       }).open();
     });
     const save = controls.createEl("button", { text: "\u8BB0\u4E0B", cls: "qj-primary" });
-    save.addEventListener("click", async () => {
+    save.addEventListener("click", asyncEvent(async () => {
       const text = textarea.value.trim();
       if (!text) return;
       this.plugin.data.moments.unshift({
@@ -627,7 +648,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       });
       this.clearDraft("moment-title", "moment-text", "moment-path");
       await this.plugin.persist();
-    });
+    }));
     const list = card.createDiv({ cls: "qj-list" });
     if (!this.plugin.data.moments.length) this.emptyState(list, "\u4ECA\u5929\u8FD8\u6CA1\u6709\u8BB0\u5F55\u77AC\u95F4");
     this.plugin.data.moments.forEach((moment) => {
@@ -641,10 +662,10 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       const archive = actions.createEl("button", { text: "\u5F52\u6863" });
       archive.addEventListener("click", () => void this.plugin.archiveMoment(moment));
       const remove = actions.createEl("button", { text: "\u5220\u9664" });
-      remove.addEventListener("click", async () => {
+      remove.addEventListener("click", asyncEvent(async () => {
         this.plugin.data.moments = this.plugin.data.moments.filter((entry) => entry.id !== moment.id);
         await this.plugin.persist();
-      });
+      }));
     });
   }
   renderReminders(parent) {
@@ -662,7 +683,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     repeat.createEl("option", { text: "\u6BCF\u5468", value: "weekly" });
     this.bindDraft(repeat, "reminder-repeat", "none");
     const add = timeRow.createEl("button", { text: "\u6DFB\u52A0", cls: "qj-primary" });
-    add.addEventListener("click", async () => {
+    add.addEventListener("click", asyncEvent(async () => {
       const text = textInput.value.trim();
       const dueAt = new Date(timeInput.value).getTime();
       if (!text || Number.isNaN(dueAt)) {
@@ -672,7 +693,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       this.plugin.data.reminders.push({ id: uid(), text, dueAt, repeat: repeat.value, completed: false });
       this.clearDraft("reminder-text", "reminder-time", "reminder-repeat");
       await this.plugin.persist();
-    });
+    }));
     const list = card.createDiv({ cls: "qj-list" });
     if (!pending.length) this.emptyState(list, "\u6682\u65E0\u63D0\u9192");
     pending.sort((a, b) => a.dueAt - b.dueAt).forEach((reminder) => {
@@ -681,16 +702,16 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       item.createDiv({ text: `${displayTime(reminder.dueAt)}${reminder.repeat === "daily" ? " \xB7 \u6BCF\u5929" : reminder.repeat === "weekly" ? " \xB7 \u6BCF\u5468" : ""}`, cls: "qj-muted" });
       const actions = item.createDiv({ cls: "qj-inline-actions" });
       const done = actions.createEl("button", { text: "\u5B8C\u6210" });
-      done.addEventListener("click", async () => {
+      done.addEventListener("click", asyncEvent(async () => {
         reminder.completed = true;
         await this.plugin.persist();
-      });
+      }));
       const snooze = actions.createEl("button", { text: "\u7A0D\u540E 10 \u5206\u949F" });
-      snooze.addEventListener("click", async () => {
+      snooze.addEventListener("click", asyncEvent(async () => {
         reminder.dueAt = Date.now() + 6e5;
         reminder.lastNotifiedAt = void 0;
         await this.plugin.persist();
-      });
+      }));
     });
   }
   renderQuickActions(parent) {
@@ -721,7 +742,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     this.bindDraft(titleInput, "quality-title");
     this.bindDraft(contentInput, "quality-content");
     const status = card.createDiv({ cls: "qj-muted qj-quality-status" });
-    extract.addEventListener("click", async () => {
+    extract.addEventListener("click", asyncEvent(async () => {
       const url = linkInput.value.trim();
       if (!url) {
         new import_obsidian.Notice("\u8BF7\u5148\u8F93\u5165\u94FE\u63A5");
@@ -745,17 +766,17 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
         extract.disabled = false;
         extract.setText("\u63D0\u53D6");
       }
-    });
+    }));
     const actions = card.createDiv({ cls: "qj-inline-actions" });
     const save = actions.createEl("button", { text: "\u4FDD\u5B58\u4E3A\u7B14\u8BB0", cls: "qj-primary" });
-    save.addEventListener("click", async () => {
+    save.addEventListener("click", asyncEvent(async () => {
       const content = contentInput.value.trim();
       if (!content) {
         new import_obsidian.Notice("\u8BF7\u5148\u63D0\u53D6\u6216\u7C98\u8D34\u5185\u5BB9");
         return;
       }
       await this.plugin.saveQualityContent(titleInput.value.trim(), content);
-    });
+    }));
   }
   renderRecent(parent) {
     const card = this.card(parent, "\u6700\u8FD1\u7B14\u8BB0");
@@ -785,8 +806,8 @@ var QingjianSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Deck homepage \u8BBE\u7F6E" });
-    new import_obsidian.Setting(containerEl).setName("\u542F\u52A8\u65F6\u6253\u5F00\u9996\u9875").setDesc("Obsidian \u542F\u52A8\u5E76\u5B8C\u6210\u5E03\u5C40\u540E\u6253\u5F00 Deck homepage\u3002").addToggle((toggle) => toggle.setValue(this.plugin.data.settings.openOnStartup).onChange(async (value) => {
+    new import_obsidian.Setting(containerEl).setName("\u9996\u9875\u8BBE\u7F6E").setHeading();
+    new import_obsidian.Setting(containerEl).setName("\u542F\u52A8\u65F6\u6253\u5F00\u9996\u9875").setDesc("\u542F\u52A8\u5E76\u5B8C\u6210\u5E03\u5C40\u540E\u6253\u5F00\u9996\u9875\u3002").addToggle((toggle) => toggle.setValue(this.plugin.data.settings.openOnStartup).onChange(async (value) => {
       this.plugin.data.settings.openOnStartup = value;
       await this.plugin.persist();
     }));
@@ -816,7 +837,7 @@ var QingjianSettingTab = class extends import_obsidian.PluginSettingTab {
       await this.plugin.writeRssFeedsFile();
       await this.plugin.persist();
     }));
-    new import_obsidian.Setting(containerEl).setName("\u65E5\u8BB0\u6587\u4EF6\u5939").setDesc("\u65E5\u8BB0\u6587\u4EF6\u540D\u56FA\u5B9A\u4E3A YYYY-MM-DD.md\uFF1B\u7559\u7A7A\u5219\u4FDD\u5B58\u5728\u5E93\u6839\u76EE\u5F55\u3002").addText((text) => text.setValue(this.plugin.data.settings.dailyNotesFolder).onChange(async (value) => {
+    new import_obsidian.Setting(containerEl).setName("\u65E5\u8BB0\u6587\u4EF6\u5939").setDesc("\u65E5\u8BB0\u6587\u4EF6\u540D\u6309\u5E74\u3001\u6708\u3001\u65E5\u547D\u540D\uFF1B\u7559\u7A7A\u5219\u4FDD\u5B58\u5728\u5E93\u6839\u76EE\u5F55\u3002").addText((text) => text.setValue(this.plugin.data.settings.dailyNotesFolder).onChange(async (value) => {
       this.plugin.data.settings.dailyNotesFolder = value.trim();
       await this.plugin.persist();
     }));
@@ -850,8 +871,8 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
       settings: { ...DEFAULT_DATA.settings, ...(_g = saved == null ? void 0 : saved.settings) != null ? _g : {} }
     };
     this.registerView(VIEW_TYPE, (leaf) => new QingjianHomeView(leaf, this));
-    this.addRibbonIcon("home", "\u6253\u5F00 Deck homepage", () => void this.openHome());
-    this.addCommand({ id: "open-home", name: "\u6253\u5F00 Deck homepage", callback: () => void this.openHome() });
+    this.addRibbonIcon("home", "\u6253\u5F00\u9996\u9875", () => void this.openHome());
+    this.addCommand({ id: "open-home", name: "\u6253\u5F00\u9996\u9875", callback: () => void this.openHome() });
     this.addSettingTab(new QingjianSettingTab(this.app, this));
     this.loadReadingPositions();
     this.registerDomEvent(this.app.workspace.containerEl, "scroll", (event) => {
@@ -888,6 +909,8 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
     this.registerInterval(this.rssConfigTimer);
   }
   onunload() {
+    if (this.taskScanTimer !== void 0) window.clearTimeout(this.taskScanTimer);
+    if (this.rssSyncTimer !== void 0) window.clearTimeout(this.rssSyncTimer);
     if (this.readingPositionSaveTimer !== void 0) window.clearTimeout(this.readingPositionSaveTimer);
     if (this.readingPositionRestoreTimer !== void 0) window.clearTimeout(this.readingPositionRestoreTimer);
     this.saveReadingPositions();
@@ -952,7 +975,7 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
       leaf = this.app.workspace.getLeaf(true);
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     if (alreadyOpen && this.data.rssFeeds.length) void this.refreshAllRssFeeds(false);
   }
   async persist() {
@@ -1169,7 +1192,7 @@ ${content}
       "> \u6B64\u6587\u4EF6\u7531 Deck homepage \u7BA1\u7406\uFF0C\u7528\u4E8E\u5728 Windows \u4E0E iOS \u4E4B\u95F4\u540C\u6B65\u8BA2\u9605\u5730\u5740\u3002",
       "",
       ...this.data.rssFeeds.map((feed) => {
-        const label = feed.title.replace(/[\[\]]/g, "").trim() || feed.url;
+        const label = feed.title.replace(/[[\]]/g, "").trim() || feed.url;
         const metadata = encodeURIComponent(JSON.stringify({
           id: feed.id,
           title: feed.title,
@@ -1243,11 +1266,11 @@ ${content}
   async fetchRssFeed(url) {
     var _a, _b;
     const source = await this.requestSource(url, "application/rss+xml, application/atom+xml, application/xml, text/xml, */*");
-    const document2 = new DOMParser().parseFromString(source, "application/xml");
-    if (document2.querySelector("parsererror")) throw new Error("invalid feed xml");
-    const channel = document2.querySelector("channel");
-    const feedTitle = (((_a = channel == null ? void 0 : channel.querySelector("title")) == null ? void 0 : _a.textContent) || ((_b = document2.querySelector("feed > title")) == null ? void 0 : _b.textContent) || "").trim();
-    const nodes = Array.from(document2.querySelectorAll("item, entry"));
+    const document = new DOMParser().parseFromString(source, "application/xml");
+    if (document.querySelector("parsererror")) throw new Error("invalid feed xml");
+    const channel = document.querySelector("channel");
+    const feedTitle = (((_a = channel == null ? void 0 : channel.querySelector("title")) == null ? void 0 : _a.textContent) || ((_b = document.querySelector("feed > title")) == null ? void 0 : _b.textContent) || "").trim();
+    const nodes = Array.from(document.querySelectorAll("item, entry"));
     const articles = nodes.map((node) => {
       var _a2, _b2, _c, _d, _e, _f, _g;
       const title = (((_a2 = node.querySelector("title")) == null ? void 0 : _a2.textContent) || "\u672A\u547D\u540D\u6587\u7AE0").trim();
@@ -1433,7 +1456,7 @@ ${moment.text.trim()}
         element.src = objectUrl;
       });
       const scale = Math.min(1, 2560 / Math.max(image.naturalWidth, image.naturalHeight));
-      const canvas = document.createElement("canvas");
+      const canvas = createEl("canvas");
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
       const context = canvas.getContext("2d");
@@ -1461,9 +1484,9 @@ ${moment.text.trim()}
     const url = new URL(rawUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("\u4E0D\u652F\u6301\u7684\u94FE\u63A5\u534F\u8BAE");
     const source = await this.requestSource(url.toString(), "text/html, application/xhtml+xml, */*");
-    const document2 = new DOMParser().parseFromString(source, "text/html");
-    document2.querySelectorAll("script, style, noscript, nav, footer, header, form, button, svg, iframe").forEach((element) => element.remove());
-    document2.querySelectorAll("a[href]").forEach((link) => {
+    const document = new DOMParser().parseFromString(source, "text/html");
+    document.querySelectorAll("script, style, noscript, nav, footer, header, form, button, svg, iframe").forEach((element) => element.remove());
+    document.querySelectorAll("a[href]").forEach((link) => {
       const href = link.getAttribute("href");
       if (!href) return;
       try {
@@ -1472,7 +1495,7 @@ ${moment.text.trim()}
         link.removeAttribute("href");
       }
     });
-    const article = document2.querySelector("article, main, [role='main'], .post-content, .entry-content, .article-content") || document2.body;
+    const article = document.querySelector("article, main, [role='main'], .post-content, .entry-content, .article-content") || document.body;
     if (!article) throw new Error("\u7F51\u9875\u6CA1\u6709\u53EF\u63D0\u53D6\u5185\u5BB9");
     const extractedImages = [];
     article.querySelectorAll("img").forEach((image, index) => {
@@ -1489,7 +1512,7 @@ ${moment.text.trim()}
         const alt = (image.getAttribute("alt") || image.getAttribute("title") || "\u56FE\u7247").replace(/[\\[\]]/g, "").trim() || "\u56FE\u7247";
         const token = `QJEXTRACTEDIMAGE${index}TOKEN`;
         extractedImages.push({ token, markdown: `![${alt}](<${absoluteSource}>)` });
-        image.replaceWith(document2.createTextNode(`
+        image.replaceWith(document.createTextNode(`
 
 ${token}
 
@@ -1498,7 +1521,7 @@ ${token}
         image.remove();
       }
     });
-    const title = ((_b = (_a = document2.querySelector("meta[property='og:title']")) == null ? void 0 : _a.getAttribute("content")) == null ? void 0 : _b.trim()) || document2.title.trim() || "\u672A\u547D\u540D\u5185\u5BB9";
+    const title = ((_b = (_a = document.querySelector("meta[property='og:title']")) == null ? void 0 : _a.getAttribute("content")) == null ? void 0 : _b.trim()) || document.title.trim() || "\u672A\u547D\u540D\u5185\u5BB9";
     let markdown = (0, import_obsidian.htmlToMarkdown)(article);
     extractedImages.forEach(({ token, markdown: imageMarkdown }) => {
       markdown = markdown.split(token).join(imageMarkdown);

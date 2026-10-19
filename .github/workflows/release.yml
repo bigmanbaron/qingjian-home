@@ -33,4 +33,4 @@ jobs:
           fi
           gh release create "$VERSION" main.js manifest.json styles.css \
             --target "$GITHUB_SHA" --title "$NAME $VERSION" \
-            --notes "Rename the plugin to Deck homepage. Plugin ID and stored data remain unchanged."
+            --notes "Fix automated review errors, clean up reader lifecycle and async callbacks, and add English documentation. Requires Obsidian 1.7.2 or later; plugin ID and stored data remain unchanged."
