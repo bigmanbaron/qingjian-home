@@ -1,4 +1,4 @@
-# DECK
+# Deck homepage
 
 一个面向个人使用的轻量 Obsidian 首页插件。
 
@@ -24,13 +24,13 @@
 
 1. 执行 `npm install` 和 `npm run build`
 2. 将 `manifest.json`、`main.js`、`styles.css` 复制到库内 `.obsidian/plugins/deck-home/`
-3. 在 Obsidian 的社区插件设置中启用“DECK”
+3. 在 Obsidian 的社区插件设置中启用“Deck homepage”
 
 ## 使用 BRAT 安装
 
 1. 在 Obsidian 社区插件中安装并启用 BRAT
 2. 在 BRAT 中选择 **Add a beta plugin**
 3. 输入本仓库地址，选择最新版并安装
-4. 回到社区插件列表启用“DECK”
+4. 回到社区插件列表启用“Deck homepage”
 
 提醒依赖 Obsidian 正在运行；移动端系统关闭 Obsidian 后无法保证后台提醒。
