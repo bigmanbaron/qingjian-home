@@ -1,12 +1,9 @@
 import {
   App,
-  Component,
   FuzzySuggestModal,
   htmlToMarkdown,
   ItemView,
   MarkdownView,
-  MarkdownRenderer,
-  Modal,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -29,53 +26,12 @@ function asyncEvent<T extends Event>(handler: (event: T) => Promise<void>): (eve
 }
 
 const VIEW_TYPE = "qingjian-home-view";
+const FOCUS_LIMIT = 3;
+const FOCUS_MARKER = /\s*<!--\s*deck-focus:(\d{4}-\d{2}-\d{2})\s*-->\s*$/;
+
 
 type Priority = "urgent" | "later";
 type Repeat = "none" | "daily" | "weekly";
-type RssCategory = "seo" | "geo" | "technology" | "news" | "business" | "fashion" | "books" | "humanities" | "psychology" | "social" | "other";
-
-const RSS_CATEGORIES: Array<{ id: RssCategory; label: string }> = [
-  { id: "seo", label: "SEO" },
-  { id: "geo", label: "GEO" },
-  { id: "technology", label: "科技" },
-  { id: "news", label: "新闻" },
-  { id: "business", label: "商业" },
-  { id: "fashion", label: "时尚" },
-  { id: "books", label: "新书书评" },
-  { id: "humanities", label: "人文" },
-  { id: "psychology", label: "心理" },
-  { id: "social", label: "X 热门" },
-  { id: "other", label: "其他" }
-];
-
-const LEGACY_RSS_CATEGORIES: RssCategory[] = ["technology", "news", "business", "fashion", "other"];
-
-interface CuratedRssSource {
-  id: string;
-  title: string;
-  category: RssCategory;
-  description: string;
-  url?: string;
-  rssHubPath?: string;
-}
-
-const CURATED_RSS_SOURCES: CuratedRssSource[] = [
-  { id: "google-search-central", title: "Google Search Central", category: "seo", description: "Google 官方搜索与 SEO 更新", url: "https://developers.google.com/search/blog/feed.xml" },
-  { id: "search-engine-journal", title: "Search Engine Journal", category: "seo", description: "SEO、搜索营销与行业动态", url: "https://www.searchenginejournal.com/feed/" },
-  { id: "geo-news", title: "GEO / AI Search", category: "geo", description: "生成式引擎优化与 AI 搜索资讯", url: "https://news.google.com/rss/search?q=%22generative%20engine%20optimization%22%20OR%20%22AI%20search%20optimization%22&hl=en-US&gl=US&ceid=US:en" },
-  { id: "ars-technica", title: "Ars Technica", category: "technology", description: "科技、科学与数码趋势", url: "https://feeds.arstechnica.com/arstechnica/index" },
-  { id: "techcrunch", title: "TechCrunch", category: "technology", description: "科技公司与创业动态", url: "https://techcrunch.com/feed/" },
-  { id: "the-verge", title: "The Verge", category: "technology", description: "消费科技与互联网文化", url: "https://www.theverge.com/rss/index.xml" },
-  { id: "bbc-world", title: "BBC World", category: "news", description: "全球新闻", url: "https://feeds.bbci.co.uk/news/world/rss.xml" },
-  { id: "npr-world", title: "NPR World", category: "news", description: "国际新闻与深度报道", url: "https://feeds.npr.org/1004/rss.xml" },
-  { id: "bbc-business", title: "BBC Business", category: "business", description: "商业与经济新闻", url: "https://feeds.bbci.co.uk/news/business/rss.xml" },
-  { id: "guardian-fashion", title: "The Guardian Fashion", category: "fashion", description: "时尚产业与趋势", url: "https://www.theguardian.com/fashion/rss" },
-  { id: "fashionista", title: "Fashionista", category: "fashion", description: "时尚商业与品牌动态", url: "https://fashionista.com/.rss/full/" },
-  { id: "literary-hub", title: "Literary Hub", category: "books", description: "新书、书评与文学动态", url: "https://lithub.com/feed/" },
-  { id: "aeon", title: "Aeon", category: "humanities", description: "哲学、文化、社会与思想长文", url: "https://aeon.co/feed.rss" },
-  { id: "psychology-today", title: "Psychology Today", category: "psychology", description: "心理学知识与生活实践", url: "https://www.psychologytoday.com/us/front/feed" },
-  { id: "x-trends", title: "X 热门趋势", category: "social", description: "需要支持 X 接口的第三方 RSSHub 实例", rssHubPath: "/twitter/trends/1" }
-];
 
 interface HomeTask {
   id: string;
@@ -94,6 +50,7 @@ interface VaultTask {
   lineNumber: number;
   rawLine: string;
   createdDate: string;
+  focusDate?: string;
 }
 
 interface CompletedTask {
@@ -119,26 +76,6 @@ interface HomeReminder {
   lastNotifiedAt?: number;
 }
 
-interface RssFeed {
-  id: string;
-  title: string;
-  url: string;
-  category: RssCategory;
-  lastUpdatedAt?: number;
-}
-
-interface RssArticle {
-  id: string;
-  feedId: string;
-  feedTitle: string;
-  title: string;
-  link: string;
-  publishedAt: number;
-  summary: string;
-  read: boolean;
-  saved: boolean;
-  content?: string;
-}
 
 interface HomeSettings {
   openOnStartup: boolean;
@@ -147,8 +84,6 @@ interface HomeSettings {
   taskInboxPath: string;
   completedTasksPath: string;
   qualityContentFolder: string;
-  rssFavoritesFolder: string;
-  rssFeedsPath: string;
 }
 
 interface HomeData {
@@ -156,10 +91,7 @@ interface HomeData {
   tasks: HomeTask[];
   moments: Moment[];
   reminders: HomeReminder[];
-  rssFeeds: RssFeed[];
-  rssArticles: RssArticle[];
-  dismissedRssLinks: string[];
-  selectedRssCategories: RssCategory[];
+  pinnedPaths: string[];
   settings: HomeSettings;
 }
 
@@ -173,19 +105,14 @@ const DEFAULT_DATA: HomeData = {
   tasks: [],
   moments: [],
   reminders: [],
-  rssFeeds: [],
-  rssArticles: [],
-  dismissedRssLinks: [],
-  selectedRssCategories: RSS_CATEGORIES.map(({ id }) => id),
+  pinnedPaths: [],
   settings: {
     openOnStartup: true,
     defaultArchivePath: "每日瞬间.md",
     dailyNotesFolder: "日记",
     taskInboxPath: "待办收集.md",
     completedTasksPath: "10_已完成待办/已完成待办.md",
-    qualityContentFolder: "11_优质内容收集",
-    rssFavoritesFolder: "12_RSS收藏",
-    rssFeedsPath: "13_RSS订阅/订阅列表.md"
+    qualityContentFolder: "11_优质内容收集"
   }
 };
 
@@ -193,28 +120,6 @@ function uid(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function isRssCategory(value: unknown): value is RssCategory {
-  return RSS_CATEGORIES.some(({ id }) => id === value);
-}
-
-function inferRssCategory(title: string, url: string): RssCategory {
-  const value = `${title} ${url}`.toLowerCase();
-  if (/generative.engine.optimization|\bgeo\b|ai.search.optimization/.test(value)) return "geo";
-  if (/search.engine|search.central|\bseo\b|webmaster/.test(value)) return "seo";
-  if (/twitter|x\.com|social.media|trends/.test(value)) return "social";
-  if (/psychology|mental.health|behavior|cognitive/.test(value)) return "psychology";
-  if (/literary|book.review|\bbooks?\b|publishing/.test(value)) return "books";
-  if (/humanit|philosophy|culture|history|society|aeon/.test(value)) return "humanities";
-  if (/fashion|style|vogue|textile|apparel|clothing|garment/.test(value)) return "fashion";
-  if (/technology|\btech\b|science|artificial.intelligence|\bai\b|computer|software|gadget|wired|theverge/.test(value)) return "technology";
-  if (/business|finance|financial|market|econom|money|invest|stock|commerce/.test(value)) return "business";
-  if (/news|world|politic|current|guardian|nytimes|\bnyt\b|\bnpr\b|bbc|reuters/.test(value)) return "news";
-  return "other";
-}
-
-function rssCategoryLabel(category: RssCategory): string {
-  return RSS_CATEGORIES.find(({ id }) => id === category)?.label ?? "其他";
-}
 
 function dateKey(date: Date): string {
   const year = date.getFullYear();
@@ -239,16 +144,18 @@ function toDateTimeLocal(date: Date): string {
 
 class NotePicker extends FuzzySuggestModal<TAbstractFile> {
   private onChoose: (file: TAbstractFile) => void;
+  private filter: (file: TAbstractFile) => boolean;
 
-  constructor(app: App, onChoose: (file: TAbstractFile) => void) {
+  constructor(app: App, onChoose: (file: TAbstractFile) => void, placeholder = "选择归档笔记…", filter: (file: TAbstractFile) => boolean = () => true) {
     super(app);
     this.onChoose = onChoose;
-    this.setPlaceholder("选择归档笔记…");
+    this.filter = filter;
+    this.setPlaceholder(placeholder);
   }
 
   getItems(): TAbstractFile[] {
     return this.app.vault.getAllLoadedFiles()
-      .filter((file) => file.path && (file instanceof TFolder || (file instanceof TFile && file.extension === "md")))
+      .filter((file) => file.path && file.path !== "/" && this.filter(file) && (file instanceof TFolder || (file instanceof TFile && file.extension === "md")))
       .sort((a, b) => {
         if (a instanceof TFolder && b instanceof TFile) return -1;
         if (a instanceof TFile && b instanceof TFolder) return 1;
@@ -265,203 +172,23 @@ class NotePicker extends FuzzySuggestModal<TAbstractFile> {
   }
 }
 
-class RssReaderModal extends Modal {
-  private plugin: QingjianHomePlugin;
-  private article: RssArticle;
-  private onSaved?: () => void;
-  private renderComponent?: Component;
 
-  constructor(app: App, plugin: QingjianHomePlugin, article: RssArticle, onSaved?: () => void) {
+class FocusPicker extends FuzzySuggestModal<VaultTask> {
+  constructor(app: App, private tasks: VaultTask[], private choose: (task: VaultTask) => void) {
     super(app);
-    this.plugin = plugin;
-    this.article = article;
-    this.onSaved = onSaved;
+    this.setPlaceholder("选择今天要做的待办…");
   }
 
-  onOpen(): void {
-    this.renderComponent?.unload();
-    this.renderComponent = new Component();
-    this.renderComponent.load();
-    this.modalEl.addClass("qj-rss-reader-modal");
-    this.titleEl.setText(this.article.title);
-    const meta = this.contentEl.createDiv({ cls: "qj-muted qj-rss-reader-meta" });
-    meta.setText(`${this.article.feedTitle} · ${displayTime(this.article.publishedAt)}`);
-    const actions = this.contentEl.createDiv({ cls: "qj-inline-actions qj-rss-reader-actions" });
-    const original = actions.createEl("button", { text: "打开原文" });
-    original.addEventListener("click", () => window.open(this.article.link, "_blank", "noopener,noreferrer"));
-    const save = actions.createEl("button", { text: this.article.saved ? "已收藏" : "收藏", cls: "qj-primary" });
-    save.disabled = this.article.saved;
-    save.addEventListener("click", asyncEvent(async () => {
-      await this.plugin.saveRssArticle(this.article);
-      save.setText("已收藏");
-      save.disabled = true;
-      this.onSaved?.();
-    }));
-    const reader = this.contentEl.createDiv({ cls: "qj-rss-reader-content" });
-    reader.createDiv({ text: "正在读取完整内容…", cls: "qj-empty" });
-    void this.loadContent(reader, this.renderComponent).catch(reportAsyncError);
-  }
-
-  onClose(): void {
-    this.renderComponent?.unload();
-    this.renderComponent = undefined;
-    this.contentEl.empty();
-  }
-
-  private async loadContent(container: HTMLElement, component: Component): Promise<void> {
-    const content = await this.plugin.getRssArticleContent(this.article);
-    if (this.renderComponent !== component) return;
-    container.empty();
-    await MarkdownRenderer.render(this.app, content, container, "", component);
-    // A renderer may finish after the modal closes; unload its late children too.
-    if (this.renderComponent !== component) component.unload();
-  }
-}
-
-class RssFeedModal extends Modal {
-  private plugin: QingjianHomePlugin;
-  private feed: RssFeed;
-
-  constructor(app: App, plugin: QingjianHomePlugin, feed: RssFeed) {
-    super(app);
-    this.plugin = plugin;
-    this.feed = feed;
-  }
-
-  onOpen(): void {
-    this.modalEl.addClass("qj-rss-feed-modal");
-    this.titleEl.setText(this.feed.title);
-    if (this.plugin.data.rssArticles.some((article) => article.feedId === this.feed.id)) {
-      this.renderArticles();
-    } else {
-      this.contentEl.createDiv({ text: "正在从源站读取文章…", cls: "qj-empty" });
-      void this.plugin.refreshRssFeed(this.feed.id, false).then(() => this.renderArticles());
-    }
-  }
-
-  private renderArticles(): void {
-    this.contentEl.empty();
-    const toolbar = this.contentEl.createDiv({ cls: "qj-rss-feed-modal-toolbar" });
-    toolbar.createDiv({ text: this.feed.url, cls: "qj-muted qj-rss-feed-url" });
-    const refresh = toolbar.createEl("button", { text: "刷新" });
-    refresh.addEventListener("click", asyncEvent(async () => {
-      refresh.disabled = true;
-      refresh.setText("刷新中…");
-      await this.plugin.refreshRssFeed(this.feed.id);
-      this.renderArticles();
-    }));
-    const list = this.contentEl.createDiv({ cls: "qj-rss-feed-articles" });
-    const articles = this.plugin.data.rssArticles
-      .filter((article) => article.feedId === this.feed.id)
-      .sort((a, b) => b.publishedAt - a.publishedAt);
-    if (!articles.length) list.createDiv({ text: "这个订阅源暂时没有文章", cls: "qj-empty" });
-    articles.forEach((article) => {
-      const row = list.createDiv({ cls: `qj-rss-feed-article${article.read ? " is-read" : ""}` });
-      const articleLink = row.createDiv({ cls: "qj-rss-feed-article-open" });
-      articleLink.setAttr("role", "button");
-      articleLink.tabIndex = 0;
-      articleLink.createSpan({ text: article.title, cls: "qj-rss-feed-article-title" });
-      articleLink.createSpan({ text: displayTime(article.publishedAt), cls: "qj-muted" });
-      articleLink.addEventListener("click", () => void this.plugin.openRssArticle(article, () => this.renderArticles()));
-      articleLink.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") void this.plugin.openRssArticle(article, () => this.renderArticles());
-      });
-      const remove = row.createEl("button", { text: "×", cls: "qj-rss-feed-article-remove" });
-      remove.setAttr("aria-label", `删除 ${article.title}`);
-      remove.addEventListener("click", asyncEvent(async () => {
-        await this.plugin.dismissRssArticle(article);
-        this.renderArticles();
-      }));
-    });
-  }
-}
-
-class RssCategoryModal extends Modal {
-  private plugin: QingjianHomePlugin;
-
-  constructor(app: App, plugin: QingjianHomePlugin) {
-    super(app);
-    this.plugin = plugin;
-  }
-
-  onOpen(): void {
-    this.modalEl.addClass("qj-rss-category-modal");
-    this.titleEl.setText("订阅源分类");
-    this.contentEl.createDiv({ text: "为每个订阅源选择分类，首页会按已勾选分类均衡展示最新文章。", cls: "qj-muted" });
-    const list = this.contentEl.createDiv({ cls: "qj-rss-category-list" });
-    if (!this.plugin.data.rssFeeds.length) {
-      list.createDiv({ text: "尚未添加订阅源", cls: "qj-empty" });
-      return;
-    }
-    this.plugin.data.rssFeeds.forEach((feed) => {
-      const row = list.createDiv({ cls: "qj-rss-category-row" });
-      row.createDiv({ text: feed.title, cls: "qj-rss-category-title" });
-      const select = row.createEl("select");
-      RSS_CATEGORIES.forEach(({ id, label }) => select.createEl("option", { text: label, value: id }));
-      select.value = feed.category;
-      select.addEventListener("change", () => {
-        if (isRssCategory(select.value)) void this.plugin.updateRssFeedCategory(feed.id, select.value);
-      });
-    });
-  }
-}
-
-class CuratedRssModal extends Modal {
-  private plugin: QingjianHomePlugin;
-
-  constructor(app: App, plugin: QingjianHomePlugin) {
-    super(app);
-    this.plugin = plugin;
-  }
-
-  onOpen(): void {
-    this.modalEl.addClass("qj-rss-curated-modal");
-    this.titleEl.setText("内置 RSS 源库");
-    this.contentEl.createDiv({ text: "勾选需要的内容源。已订阅的源不会重复添加。", cls: "qj-muted" });
-
-    const rssHubRow = this.contentEl.createDiv({ cls: "qj-rsshub-row" });
-    rssHubRow.createDiv({ text: "RSSHub 地址（仅用于 X 热门）", cls: "qj-rsshub-label" });
-    const rssHubInput = rssHubRow.createEl("input", { type: "url", value: "https://rsshub.app" });
-    rssHubInput.setAttr("aria-label", "RSSHub 地址");
-
-    const selected = new Set<string>();
-    const list = this.contentEl.createDiv({ cls: "qj-rss-curated-list" });
-    CURATED_RSS_SOURCES.forEach((source) => {
-      const subscribed = source.url !== undefined && this.plugin.data.rssFeeds.some((feed) => feed.url === source.url);
-      const row = list.createEl("label", { cls: "qj-rss-curated-row" });
-      const checkbox = row.createEl("input", { type: "checkbox" });
-      checkbox.disabled = subscribed;
-      checkbox.checked = subscribed;
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) selected.add(source.id);
-        else selected.delete(source.id);
-      });
-      const text = row.createDiv({ cls: "qj-rss-curated-text" });
-      const heading = text.createDiv({ cls: "qj-rss-curated-title" });
-      heading.createSpan({ text: source.title });
-      heading.createSpan({ text: rssCategoryLabel(source.category), cls: "qj-rss-curated-category" });
-      text.createDiv({ text: subscribed ? `${source.description} · 已订阅` : source.description, cls: "qj-muted" });
-    });
-
-    const actions = this.contentEl.createDiv({ cls: "qj-inline-actions qj-rss-curated-actions" });
-    const add = actions.createEl("button", { text: "添加所选", cls: "qj-primary" });
-    add.addEventListener("click", asyncEvent(async () => {
-      if (!selected.size) {
-        new Notice("请先勾选内容源");
-        return;
-      }
-      add.disabled = true;
-      add.setText("添加中…");
-      await this.plugin.addCuratedRssSources([...selected], rssHubInput.value.trim());
-      this.close();
-    }));
-  }
+  getItems(): VaultTask[] { return this.tasks; }
+  getItemText(task: VaultTask): string { return `${task.priority === "urgent" ? "急" : "缓"} · ${task.text} · ${task.path}`; }
+  onChooseItem(task: VaultTask): void { this.choose(task); }
 }
 
 class QingjianHomeView extends ItemView {
   plugin: QingjianHomePlugin;
   private taskFilter: "all" | Priority = "all";
   private showCompletedTasks = false;
+  private showAllRecent = false;
   private drafts = new Map<string, string>();
 
   constructor(leaf: WorkspaceLeaf, plugin: QingjianHomePlugin) {
@@ -483,7 +210,6 @@ class QingjianHomeView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.render();
-    if (this.plugin.data.rssFeeds.length) void this.plugin.refreshAllRssFeeds(false);
   }
 
   render(): void {
@@ -492,7 +218,9 @@ class QingjianHomeView extends ItemView {
     root.addClass("qingjian-home");
 
     this.renderHeader(root);
-    this.renderRss(root);
+    const top = root.createDiv({ cls: "qj-grid qj-top-grid" });
+    this.renderFocus(top);
+    this.renderPins(top);
     const grid = root.createDiv({ cls: "qj-grid" });
     const main = grid.createDiv({ cls: "qj-column qj-column-main" });
     const side = grid.createDiv({ cls: "qj-column qj-column-side" });
@@ -536,116 +264,85 @@ class QingjianHomeView extends ItemView {
     return card;
   }
 
-  private renderRss(parent: HTMLElement): void {
-    const unreadCount = this.plugin.data.rssArticles.filter((article) => !article.read).length;
-    const card = this.card(parent, "最新新闻集合", `${unreadCount} 篇未读 · 首页显示8条`);
-    card.addClass("qj-rss-card");
-
-    const addRow = card.createDiv({ cls: "qj-entry-row qj-rss-add" });
-    const feedInput = addRow.createEl("input", { type: "url", placeholder: "粘贴 RSS / Atom 订阅地址…" });
-    this.bindDraft(feedInput, "rss-feed-url");
-    const addButton = addRow.createEl("button", { text: "订阅", cls: "qj-primary" });
-    addButton.addEventListener("click", asyncEvent(async () => {
-      const url = feedInput.value.trim();
-      if (!url) return;
-      addButton.disabled = true;
-      addButton.setText("读取中…");
-      try {
-        await this.plugin.addRssFeed(url);
-        this.clearDraft("rss-feed-url");
-      } finally {
-        addButton.disabled = false;
-        addButton.setText("订阅");
-      }
-    }));
-
-    const categoryFilters = card.createDiv({ cls: "qj-filters qj-rss-category-filters" });
-    const selectedCategories = new Set(this.plugin.data.selectedRssCategories);
-    RSS_CATEGORIES.forEach(({ id, label }) => {
-      const button = categoryFilters.createEl("button", { text: label });
-      button.toggleClass("is-active", selectedCategories.has(id));
-      button.setAttr("aria-pressed", selectedCategories.has(id) ? "true" : "false");
-      button.addEventListener("click", () => void this.plugin.toggleRssCategory(id));
-    });
-
-    const toolbar = card.createDiv({ cls: "qj-rss-toolbar" });
-    const feeds = toolbar.createDiv({ cls: "qj-rss-feeds" });
-    if (!this.plugin.data.rssFeeds.length) feeds.createSpan({ text: "尚未添加订阅源", cls: "qj-muted" });
-    this.plugin.data.rssFeeds.forEach((feed) => {
-      const chip = feeds.createDiv({ cls: "qj-rss-feed-chip" });
-      const open = chip.createEl("button", { text: feed.title, cls: "qj-rss-feed-open" });
-      open.setAttr("title", `查看 ${feed.title} 的全部文章 · 分类：${rssCategoryLabel(feed.category)}`);
-      open.addEventListener("click", () => this.plugin.openRssFeed(feed));
-      const remove = chip.createEl("button", { text: "×", cls: "qj-rss-feed-remove" });
-      remove.setAttr("aria-label", `删除订阅 ${feed.title}`);
-      remove.addEventListener("click", () => void this.plugin.removeRssFeed(feed.id));
-    });
-    const manageCategories = toolbar.createEl("button", { text: "管理分类" });
-    manageCategories.disabled = !this.plugin.data.rssFeeds.length;
-    manageCategories.addEventListener("click", () => this.plugin.openRssCategoryManager());
-    const curatedSources = toolbar.createEl("button", { text: "内置源库" });
-    curatedSources.addEventListener("click", () => this.plugin.openCuratedRssLibrary());
-    const refresh = toolbar.createEl("button", { text: "刷新全部" });
-    refresh.disabled = !this.plugin.data.rssFeeds.length;
-    refresh.addEventListener("click", asyncEvent(async () => {
-      refresh.disabled = true;
-      refresh.setText("刷新中…");
-      await this.plugin.refreshAllRssFeeds();
-    }));
-
-    const list = card.createDiv({ cls: "qj-rss-list" });
-    const articles = this.selectRssHomeArticles();
-    if (!articles.length) {
-      this.emptyState(list, selectedCategories.size ? "订阅后，最新文章会显示在这里" : "请至少勾选一个新闻分类");
+  private renderFocus(parent: HTMLElement): void {
+    const today = dateKey(new Date());
+    const selected = this.plugin.vaultTasks.filter(task => task.focusDate === today);
+    const card = this.card(parent, "今日重点", `${Math.min(selected.length, FOCUS_LIMIT)}/${FOCUS_LIMIT} 项进行中`);
+    const list = card.createDiv({ cls: "qj-focus-list" });
+    if (!selected.length) this.emptyState(list, "从待办清单选择今天最重要的事项");
+    for (const task of selected.slice(0, FOCUS_LIMIT)) {
+      const row = list.createDiv({ cls: "qj-dashboard-row qj-focus-row" });
+      const check = row.createEl("input", { type: "checkbox" });
+      check.setAttr("aria-label", "完成此重点待办");
+      check.addEventListener("change", asyncEvent(async () => {
+        if (!check.checked) return;
+        check.disabled = true;
+        try { await this.plugin.completeTask(task); }
+        finally { check.checked = false; check.disabled = false; }
+      }));
+      const body = row.createDiv({ cls: "qj-dashboard-body" });
+      const link = body.createEl("button", { cls: "qj-dashboard-link", text: task.text });
+      link.setAttr("title", task.path);
+      link.addEventListener("click", asyncEvent(async () => this.plugin.openTaskSource(task)));
+      body.createDiv({ cls: "qj-muted", text: task.priority === "urgent" ? "急" : "缓" });
+      const remove = row.createEl("button", { cls: "qj-dashboard-action", text: "取消" });
+      remove.setAttr("aria-label", "取消今日重点");
+      remove.addEventListener("click", asyncEvent(async () => this.plugin.setTaskFocus(task, false)));
     }
-    articles.forEach((article) => {
-      const row = list.createDiv({ cls: `qj-rss-item${article.read ? " is-read" : ""}` });
-      const body = row.createDiv({ cls: "qj-rss-body" });
-      const title = body.createDiv({ text: article.title, cls: "qj-rss-title" });
-      title.setAttr("role", "button");
-      title.tabIndex = 0;
-      title.addEventListener("click", () => void this.plugin.openRssArticle(article));
-      title.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") void this.plugin.openRssArticle(article);
-      });
-      body.createDiv({
-        text: `${article.feedTitle} · ${displayTime(article.publishedAt)}`,
-        cls: "qj-muted qj-rss-meta"
-      });
-      if (article.summary) body.createDiv({ text: article.summary, cls: "qj-rss-summary" });
-      const actions = row.createDiv({ cls: "qj-inline-actions qj-rss-actions" });
-      const read = actions.createEl("button", { text: article.read ? "标为未读" : "标为已读" });
-      read.addEventListener("click", () => void this.plugin.toggleRssRead(article));
-      const save = actions.createEl("button", { text: article.saved ? "已收藏" : "收藏" });
-      save.disabled = article.saved;
-      save.addEventListener("click", () => void this.plugin.saveRssArticle(article));
-      const remove = actions.createEl("button", { text: "×", cls: "qj-rss-home-remove" });
-      remove.setAttr("aria-label", `删除 ${article.title}`);
-      remove.addEventListener("click", () => void this.plugin.dismissRssArticle(article));
+    if (selected.length > FOCUS_LIMIT) {
+      card.createDiv({ cls: "qj-muted", text: "同步后重点超过3项；取消一项后会显示其余重点。" });
+    }
+    const choose = card.createEl("button", { cls: "qj-dashboard-add", text: "+ 选择待办" });
+    choose.disabled = selected.length >= FOCUS_LIMIT;
+    choose.addEventListener("click", () => {
+      const available = this.plugin.vaultTasks.filter(task => task.focusDate !== dateKey(new Date()));
+      if (!available.length) { new Notice("没有其他未完成待办"); return; }
+      new FocusPicker(this.app, available, (task) => {
+        void this.plugin.setTaskFocus(task, true).catch(reportAsyncError);
+      }).open();
     });
   }
 
-  private selectRssHomeArticles(): RssArticle[] {
-    const selectedCategories = this.plugin.data.selectedRssCategories;
-    const feedsById = new Map(this.plugin.data.rssFeeds.map((feed) => [feed.id, feed]));
-    const buckets = selectedCategories.map((category) => this.plugin.data.rssArticles
-      .filter((article) => feedsById.get(article.feedId)?.category === category)
-      .sort((left, right) => right.publishedAt - left.publishedAt));
-    const selected: RssArticle[] = [];
-    let index = 0;
-    while (selected.length < 8) {
-      let added = false;
-      for (const bucket of buckets) {
-        const article = bucket[index];
-        if (!article) continue;
-        selected.push(article);
-        added = true;
-        if (selected.length === 8) break;
-      }
-      if (!added) break;
-      index += 1;
+  private renderPins(parent: HTMLElement): void {
+    const card = this.card(parent, "常用笔记", "固定笔记或文件夹");
+    const list = card.createDiv({ cls: "qj-pins-list" });
+    if (!this.plugin.data.pinnedPaths.length) this.emptyState(list, "添加常用笔记或文件夹");
+    for (const path of this.plugin.data.pinnedPaths) {
+      const row = list.createDiv({ cls: "qj-dashboard-row" });
+      const body = row.createDiv({ cls: "qj-dashboard-body" });
+      const file = this.app.vault.getAbstractFileByPath(path);
+      const label = file instanceof TFolder ? file.name : file instanceof TFile ? file.basename : path.split("/").pop() || path;
+      const link = body.createEl("button", { cls: "qj-dashboard-link", text: label });
+      link.setAttr("title", path);
+      link.disabled = !file;
+      const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+      const typeLabel = file instanceof TFolder ? "文件夹" : file ? "笔记" : "路径不存在";
+      body.createDiv({ cls: "qj-muted", text: parentPath ? `${typeLabel} · ${parentPath}` : typeLabel });
+      link.addEventListener("click", asyncEvent(async () => {
+        const current = this.app.vault.getAbstractFileByPath(path);
+        if (current instanceof TFile && current.extension === "md") {
+          await this.app.workspace.getLeaf(false).openFile(current);
+        } else if (current instanceof TFolder) {
+          const prefix = current.path + "/";
+          if (!this.app.vault.getMarkdownFiles().some(note => note.path.startsWith(prefix))) {
+            new Notice("此文件夹下暂无笔记");
+            return;
+          }
+          new NotePicker(this.app, (note) => {
+            if (note instanceof TFile) void this.app.workspace.getLeaf(false).openFile(note).catch(reportAsyncError);
+          }, "搜索此文件夹内的笔记…", note => note instanceof TFile && note.path.startsWith(prefix)).open();
+        } else new Notice("找不到此笔记或文件夹");
+      }));
+      const remove = row.createEl("button", { cls: "qj-dashboard-action", text: "取消" });
+      remove.setAttr("aria-label", "取消置顶");
+      remove.addEventListener("click", asyncEvent(async () => this.plugin.removePin(path)));
     }
-    return selected;
+    const add = card.createEl("button", { cls: "qj-dashboard-add", text: "+ 添加常用笔记" });
+    add.addEventListener("click", () => {
+      new NotePicker(this.app, file => {
+        void this.plugin.addPin(file.path).catch(reportAsyncError);
+      }, "选择要置顶的笔记或文件夹…", file => !this.plugin.data.pinnedPaths.includes(file.path)).open();
+    });
   }
 
   private bindDraft(
@@ -737,7 +434,7 @@ class QingjianHomeView extends ItemView {
       const taskText = body.createEl("button", { text: task.text, cls: "qj-item-text qj-task-link" });
       taskText.setAttr("title", `打开来源：${task.path}`);
       taskText.addEventListener("click", () => void this.plugin.openTaskSource(task));
-      body.createDiv({ text: `创建 ${task.createdDate}`, cls: "qj-muted qj-task-date" });
+      body.createDiv({ text: `创建 ${task.createdDate}${task.focusDate === dateKey(new Date()) ? " · 今日重点" : ""}`, cls: "qj-muted qj-task-date" });
       const remove = row.createEl("button", { text: "×", cls: "qj-icon-button" });
       remove.setAttr("aria-label", "删除待办");
       remove.addEventListener("click", asyncEvent(async () => {
@@ -959,15 +656,42 @@ class QingjianHomeView extends ItemView {
 
   private renderRecent(parent: HTMLElement): void {
     const card = this.card(parent, "最近笔记");
-    const files = this.app.vault.getMarkdownFiles().sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, 5);
+    const files = [...this.app.vault.getMarkdownFiles()].sort((a, b) =>
+      b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
     const list = card.createDiv({ cls: "qj-recent" });
-    if (!files.length) this.emptyState(list, "暂无笔记");
-    files.forEach((file) => {
-      const button = list.createEl("button");
-      button.createSpan({ text: file.basename });
-      button.createSpan({ text: displayTime(file.stat.mtime), cls: "qj-muted" });
-      button.addEventListener("click", () => void this.app.workspace.getLeaf(false).openFile(file));
-    });
+    const limit = 4;
+    if (files.length <= limit) this.showAllRecent = false;
+    const renderRows = (): void => {
+      list.empty();
+      if (!files.length) this.emptyState(list, "暂无笔记");
+      for (const file of (this.showAllRecent ? files : files.slice(0, limit))) {
+        const button = list.createEl("button", { cls: "qj-recent-note" });
+        button.setAttr("type", "button");
+        button.setAttr("title", file.path);
+        button.createSpan({ text: file.basename, cls: "qj-recent-title" });
+        button.createSpan({ text: displayTime(file.stat.mtime), cls: "qj-muted qj-recent-time" });
+        button.addEventListener("click", asyncEvent(async () => {
+          await this.app.workspace.getLeaf(false).openFile(file);
+        }));
+      }
+    };
+    renderRows();
+    if (files.length > limit) {
+      const toggle = card.createEl("button", { cls: "qj-recent-toggle" });
+      toggle.setAttr("type", "button");
+      const updateToggle = (): void => {
+        toggle.setText(this.showAllRecent ? "Less / 收起" : `More / 更多（${files.length - limit}）`);
+        toggle.setAttr("aria-expanded", String(this.showAllRecent));
+      };
+      updateToggle();
+      toggle.addEventListener("click", () => {
+        const wasExpanded = this.showAllRecent;
+        this.showAllRecent = !this.showAllRecent;
+        renderRows();
+        updateToggle();
+        if (wasExpanded) toggle.scrollIntoView({ block: "nearest" });
+      });
+    }
   }
 
   private emptyState(parent: HTMLElement, message: string): void {
@@ -1044,28 +768,6 @@ class QingjianSettingTab extends PluginSettingTab {
         }));
 
     new Setting(containerEl)
-      .setName("RSS 收藏文件夹")
-      .setDesc("首页收藏的 RSS 文章会保存到这里。")
-      .addText((text) => text
-        .setValue(this.plugin.data.settings.rssFavoritesFolder)
-        .onChange(async (value) => {
-          this.plugin.data.settings.rssFavoritesFolder = value.trim() || "12_RSS收藏";
-          await this.plugin.ensureRssFavoritesFolder();
-          await this.plugin.persist();
-        }));
-
-    new Setting(containerEl)
-      .setName("RSS 订阅同步文件")
-      .setDesc("订阅地址保存在 Markdown 文件中，用于 Windows 和 iOS 同步。")
-      .addText((text) => text
-        .setValue(this.plugin.data.settings.rssFeedsPath)
-        .onChange(async (value) => {
-          this.plugin.data.settings.rssFeedsPath = value.trim() || "13_RSS订阅/订阅列表.md";
-          await this.plugin.writeRssFeedsFile();
-          await this.plugin.persist();
-        }));
-
-    new Setting(containerEl)
       .setName("日记文件夹")
       .setDesc("日记文件名按年、月、日命名；留空则保存在库根目录。")
       .addText((text) => text
@@ -1083,10 +785,9 @@ export default class QingjianHomePlugin extends Plugin {
   completedTasks: CompletedTask[] = [];
   private reminderTimer?: number;
   private taskScanTimer?: number;
-  private rssSyncTimer?: number;
-  private rssConfigTimer?: number;
-  private rssSyncInFlight = false;
-  private writingRssFeeds = false;
+  private focusBusy = false;
+  private completingTask = false;
+  private focusDay = dateKey(new Date());
   private readingPositions: Record<string, ReadingPosition> = {};
   private readingPositionSaveTimer?: number;
   private readingPositionRestoreTimer?: number;
@@ -1094,17 +795,12 @@ export default class QingjianHomePlugin extends Plugin {
   async onload(): Promise<void> {
     const saved = (await this.loadData()) as Partial<HomeData> | null;
     this.data = {
+      ...saved, // Preserve legacy RSS configuration for rollback; it is no longer used.
       schemaVersion: saved?.schemaVersion ?? DEFAULT_DATA.schemaVersion,
       tasks: saved?.tasks ?? [],
       moments: saved?.moments ?? [],
       reminders: saved?.reminders ?? [],
-      rssFeeds: (saved?.rssFeeds ?? []).map((feed) => ({
-        ...feed,
-        category: isRssCategory(feed.category) ? feed.category : inferRssCategory(feed.title, feed.url)
-      })),
-      rssArticles: [],
-      dismissedRssLinks: saved?.dismissedRssLinks ?? [],
-      selectedRssCategories: this.normalizeSelectedRssCategories(saved?.selectedRssCategories),
+      pinnedPaths: Array.isArray(saved?.pinnedPaths) ? [...new Set(saved.pinnedPaths.filter(path => typeof path === "string" && path.length > 0 && path !== "/"))] : [],
       settings: { ...DEFAULT_DATA.settings, ...(saved?.settings ?? {}) }
     };
 
@@ -1125,18 +821,12 @@ export default class QingjianHomePlugin extends Plugin {
       if (view instanceof MarkdownView && view.file) this.scheduleReadingPositionRestore(view.file.path);
     }));
 
-    this.registerEvent(this.app.vault.on("create", (file) => {
-      this.queueTaskScan();
-      this.queueRssFeedSync(file);
-    }));
-    this.registerEvent(this.app.vault.on("modify", (file) => {
-      this.queueTaskScan();
-      this.queueRssFeedSync(file);
-    }));
+    this.registerEvent(this.app.vault.on("create", () => this.queueTaskScan()));
+    this.registerEvent(this.app.vault.on("modify", () => this.queueTaskScan()));
     this.registerEvent(this.app.vault.on("delete", () => this.queueTaskScan()));
-    this.registerEvent(this.app.vault.on("rename", (file) => {
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       this.queueTaskScan();
-      this.queueRssFeedSync(file);
+      void this.renamePins(file, oldPath).catch(reportAsyncError);
     }));
 
     this.app.workspace.onLayoutReady(() => {
@@ -1144,15 +834,19 @@ export default class QingjianHomePlugin extends Plugin {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (view?.file) this.scheduleReadingPositionRestore(view.file.path);
     });
-    this.reminderTimer = window.setInterval(() => void this.checkReminders(), 30_000);
+    this.reminderTimer = window.setInterval(() => {
+      const today = dateKey(new Date());
+      if (today !== this.focusDay) {
+        this.focusDay = today;
+        this.refreshViews();
+      }
+      void this.checkReminders();
+    }, 30_000);
     this.registerInterval(this.reminderTimer);
-    this.rssConfigTimer = window.setInterval(() => void this.pollRssFeedsFromVault(), 5_000);
-    this.registerInterval(this.rssConfigTimer);
   }
 
   onunload(): void {
     if (this.taskScanTimer !== undefined) window.clearTimeout(this.taskScanTimer);
-    if (this.rssSyncTimer !== undefined) window.clearTimeout(this.rssSyncTimer);
     if (this.readingPositionSaveTimer !== undefined) window.clearTimeout(this.readingPositionSaveTimer);
     if (this.readingPositionRestoreTimer !== undefined) window.clearTimeout(this.readingPositionRestoreTimer);
     this.saveReadingPositions();
@@ -1219,376 +913,91 @@ export default class QingjianHomePlugin extends Plugin {
 
   async openHome(): Promise<void> {
     let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
-    const alreadyOpen = Boolean(leaf);
     if (!leaf) {
       leaf = this.app.workspace.getLeaf(true);
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
     await this.app.workspace.revealLeaf(leaf);
-    if (alreadyOpen && this.data.rssFeeds.length) void this.refreshAllRssFeeds(false);
+    const today = dateKey(new Date());
+    if (today !== this.focusDay) {
+      this.focusDay = today;
+      this.refreshViews();
+    }
   }
 
   async persist(): Promise<void> {
-    await this.saveData({ ...this.data, rssArticles: [] });
+    await this.saveData(this.data);
     this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((leaf) => {
       const view = leaf.view;
       if (view instanceof QingjianHomeView) view.render();
     });
   }
 
-  async addRssFeed(rawUrl: string): Promise<void> {
-    let url: URL;
-    try {
-      url = new URL(rawUrl);
-      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported protocol");
-    } catch {
-      new Notice("请输入有效的 RSS 地址");
-      return;
-    }
-    if (this.data.rssFeeds.some((feed) => feed.url === url.toString())) {
-      new Notice("这个订阅源已经添加");
-      return;
-    }
-    try {
-      const parsed = await this.fetchRssFeed(url.toString());
-      const title = parsed.title || url.hostname;
-      const feed: RssFeed = {
-        id: uid(),
-        title,
-        url: url.toString(),
-        category: inferRssCategory(title, url.toString()),
-        lastUpdatedAt: Date.now()
-      };
-      this.data.rssFeeds.unshift(feed);
-      this.mergeRssArticles(feed, parsed.articles);
-      await this.writeRssFeedsFile();
-      await this.persist();
-      new Notice(`已订阅 ${feed.title}`);
-    } catch (error) {
-      console.error("Deck homepage 读取 RSS 失败", error);
-      new Notice("无法读取该订阅源，请检查地址");
-    }
-  }
-
-  private normalizeSelectedRssCategories(saved: unknown): RssCategory[] {
-    if (!Array.isArray(saved)) return [...DEFAULT_DATA.selectedRssCategories];
-    const categories = [...new Set(saved.filter(isRssCategory))];
-    const usedAllLegacyCategories = categories.length === LEGACY_RSS_CATEGORIES.length
-      && LEGACY_RSS_CATEGORIES.every((category) => categories.includes(category));
-    return usedAllLegacyCategories ? [...DEFAULT_DATA.selectedRssCategories] : categories;
-  }
-
-  openCuratedRssLibrary(): void {
-    new CuratedRssModal(this.app, this).open();
-  }
-
-  async addCuratedRssSources(sourceIds: string[], rssHubBase: string): Promise<void> {
-    const sources = CURATED_RSS_SOURCES.filter((source) => sourceIds.includes(source.id));
-    let added = 0;
-    const failed: string[] = [];
-    for (const source of sources) {
-      let rawUrl = source.url;
-      if (source.rssHubPath) {
-        try {
-          const base = new URL(rssHubBase);
-          if (base.protocol !== "http:" && base.protocol !== "https:") throw new Error("unsupported protocol");
-          rawUrl = `${base.toString().replace(/\/$/, "")}${source.rssHubPath}`;
-        } catch {
-          failed.push(source.title);
-          continue;
-        }
-      }
-      if (!rawUrl || this.data.rssFeeds.some((feed) => feed.url === rawUrl)) continue;
-      try {
-        const parsed = await this.fetchRssFeed(rawUrl);
-        const feed: RssFeed = {
-          id: uid(),
-          title: parsed.title || source.title,
-          url: rawUrl,
-          category: source.category,
-          lastUpdatedAt: Date.now()
-        };
-        this.data.rssFeeds.unshift(feed);
-        this.mergeRssArticles(feed, parsed.articles);
-        added += 1;
-      } catch (error) {
-        console.error(`Deck homepage 读取内置 RSS 失败：${source.title}`, error);
-        failed.push(source.title);
-      }
-    }
-    if (added) {
-      await this.writeRssFeedsFile();
-      await this.persist();
-    }
-    if (failed.length) {
-      new Notice(`已添加 ${added} 个；以下源不可用：${failed.join("、")}。X 热门请更换支持 X 接口的 RSSHub。`, 8000);
-    } else {
-      new Notice(`已添加 ${added} 个内置订阅源`);
-    }
-  }
-
-  async removeRssFeed(feedId: string): Promise<void> {
-    this.data.rssFeeds = this.data.rssFeeds.filter((feed) => feed.id !== feedId);
-    this.data.rssArticles = this.data.rssArticles.filter((article) => article.feedId !== feedId);
-    await this.writeRssFeedsFile();
-    await this.persist();
-  }
-
-  async toggleRssCategory(category: RssCategory): Promise<void> {
-    const selected = new Set(this.data.selectedRssCategories);
-    if (selected.has(category)) selected.delete(category);
-    else selected.add(category);
-    this.data.selectedRssCategories = RSS_CATEGORIES
-      .map(({ id }) => id)
-      .filter((id) => selected.has(id));
-    await this.persist();
-  }
-
-  openRssCategoryManager(): void {
-    new RssCategoryModal(this.app, this).open();
-  }
-
-  async updateRssFeedCategory(feedId: string, category: RssCategory): Promise<void> {
-    const feed = this.data.rssFeeds.find((entry) => entry.id === feedId);
-    if (!feed || feed.category === category) return;
-    feed.category = category;
-    await this.writeRssFeedsFile();
-    await this.persist();
-  }
-
-  openRssFeed(feed: RssFeed): void {
-    new RssFeedModal(this.app, this, feed).open();
-  }
-
-  async refreshRssFeed(feedId: string, notify = true): Promise<void> {
-    const feed = this.data.rssFeeds.find((entry) => entry.id === feedId);
-    if (!feed) return;
-    try {
-      const parsed = await this.fetchRssFeed(feed.url);
-      feed.title = parsed.title || feed.title;
-      feed.lastUpdatedAt = Date.now();
-      this.mergeRssArticles(feed, parsed.articles);
-      await this.writeRssFeedsFile();
-      await this.persist();
-      if (notify) new Notice(`已刷新 ${feed.title}`);
-    } catch (error) {
-      console.error(`Deck homepage 刷新 RSS 失败：${feed.url}`, error);
-      if (notify) new Notice("刷新失败，请稍后重试");
-    }
-  }
-
-  async refreshAllRssFeeds(notify = true): Promise<void> {
-    let success = 0;
-    for (const feed of this.data.rssFeeds) {
-      try {
-        const parsed = await this.fetchRssFeed(feed.url);
-        feed.title = parsed.title || feed.title;
-        feed.lastUpdatedAt = Date.now();
-        this.mergeRssArticles(feed, parsed.articles);
-        success += 1;
-      } catch (error) {
-        console.error(`Deck homepage 刷新 RSS 失败：${feed.url}`, error);
-      }
-    }
-    await this.persist();
-    if (notify) new Notice(success === this.data.rssFeeds.length ? "RSS 已刷新" : `已刷新 ${success}/${this.data.rssFeeds.length} 个订阅源`);
-  }
-
-  async toggleRssRead(article: RssArticle): Promise<void> {
-    article.read = !article.read;
-    await this.persist();
-  }
-
-  async dismissRssArticle(article: RssArticle): Promise<void> {
-    if (!this.data.dismissedRssLinks.includes(article.link)) this.data.dismissedRssLinks.push(article.link);
-    this.data.rssArticles = this.data.rssArticles.filter((entry) => entry.id !== article.id);
-    await this.persist();
-  }
-
-  async openRssArticle(article: RssArticle, onSaved?: () => void): Promise<void> {
-    article.read = true;
-    new RssReaderModal(this.app, this, article, onSaved).open();
-    this.refreshViews();
-  }
-
-  async getRssArticleContent(article: RssArticle): Promise<string> {
-    if (article.content?.trim()) return article.content;
-    try {
-      const extracted = await this.extractQualityContent(article.link);
-      article.content = extracted.content;
-      return article.content;
-    } catch (error) {
-      console.warn("Deck homepage 无法读取 RSS 完整正文，改用订阅内容", error);
-      return `> 完整正文暂时无法提取，可点击“打开原文”阅读。\n\n${article.summary || "该订阅源没有提供文章摘要。"}`;
-    }
-  }
-
-  async saveRssArticle(article: RssArticle): Promise<void> {
-    if (article.saved) return;
-    const content = await this.getRssArticleContent(article);
-    const folder = normalizePath(this.data.settings.rssFavoritesFolder.trim() || "12_RSS收藏");
-    const safeTitle = article.title.replace(/[\\/:*?"<>|]/g, "-").trim() || "RSS文章";
-    let path = this.asMarkdownPath(`${folder}/${dateKey(new Date(article.publishedAt))}-${safeTitle}`);
-    if (this.app.vault.getAbstractFileByPath(path)) path = this.asMarkdownPath(`${folder}/${dateKey(new Date())}-${safeTitle}-${Date.now()}`);
-    const file = await this.getOrCreateFile(path, `# ${article.title}\n\n${content}\n`);
-    article.saved = true;
-    article.read = true;
-    if (!this.data.dismissedRssLinks.includes(article.link)) this.data.dismissedRssLinks.push(article.link);
-    this.data.rssArticles = this.data.rssArticles.filter((entry) => entry.id !== article.id);
-    await this.persist();
-    new Notice(`已收藏到 ${path}`);
-    await this.app.workspace.getLeaf(false).openFile(file);
-  }
-
-  async ensureRssFavoritesFolder(): Promise<void> {
-    const folder = normalizePath(this.data.settings.rssFavoritesFolder.trim() || "12_RSS收藏");
-    let current = "";
-    for (const part of folder.split("/").filter(Boolean)) {
-      current = current ? `${current}/${part}` : part;
-      if (!this.app.vault.getAbstractFileByPath(current)) await this.app.vault.createFolder(current);
-    }
-  }
-
-  async writeRssFeedsFile(): Promise<void> {
-    const path = this.asMarkdownPath(this.data.settings.rssFeedsPath || "13_RSS订阅/订阅列表.md");
-    const lines = [
-      "# RSS订阅",
-      "",
-      "> 此文件由 Deck homepage 管理，用于在 Windows 与 iOS 之间同步订阅地址。",
-      "",
-      ...this.data.rssFeeds.map((feed) => {
-        const label = feed.title.replace(/[[\]]/g, "").trim() || feed.url;
-        const metadata = encodeURIComponent(JSON.stringify({
-          id: feed.id,
-          title: feed.title,
-          url: feed.url,
-          category: feed.category
-        }));
-        return `- [${label}](${feed.url}) <!-- qj-rss-feed:${metadata} -->`;
-      }),
-      ""
-    ];
-    const content = lines.join("\n");
-    this.writingRssFeeds = true;
-    try {
-      const file = await this.getOrCreateFile(path, content);
-      if (await this.app.vault.read(file) !== content) await this.app.vault.modify(file, content);
-    } finally {
-      this.writingRssFeeds = false;
-    }
-  }
-
-  private async syncRssFeedsFromVault(refreshAfter = true): Promise<void> {
-    if (this.writingRssFeeds) return;
-    const path = this.asMarkdownPath(this.data.settings.rssFeedsPath || "13_RSS订阅/订阅列表.md");
+  async addPin(path: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
-      if (this.data.rssFeeds.length) await this.writeRssFeedsFile();
+    if (!path || path === "/" || !(file instanceof TFolder || (file instanceof TFile && file.extension === "md"))) {
+      new Notice("找不到可置顶的笔记或文件夹");
       return;
     }
-    const content = await this.app.vault.read(file);
-    const parsed: RssFeed[] = [];
-    for (const match of content.matchAll(/<!--\s*qj-rss-feed:([^\s]+)\s*-->/g)) {
-      try {
-        const value = JSON.parse(decodeURIComponent(match[1])) as Partial<RssFeed>;
-        if (!value.id || !value.url || !value.title) continue;
-        const url = new URL(value.url);
-        if (url.protocol !== "http:" && url.protocol !== "https:") continue;
-        parsed.push({
-          id: value.id,
-          title: value.title,
-          url: url.toString(),
-          category: isRssCategory(value.category) ? value.category : inferRssCategory(value.title, url.toString())
-        });
-      } catch {
-        // Ignore malformed lines and keep reading the remaining subscriptions.
-      }
-    }
-    const before = JSON.stringify(this.data.rssFeeds.map(({ id, title, url, category }) => ({ id, title, url, category })));
-    const after = JSON.stringify(parsed);
-    if (before === after) return;
-    this.data.rssFeeds = parsed;
-    const feedIds = new Set(parsed.map((feed) => feed.id));
-    this.data.rssArticles = this.data.rssArticles.filter((article) => feedIds.has(article.feedId));
-    await this.saveData(this.data);
-    if (refreshAfter && parsed.length) await this.refreshAllRssFeeds(false);
-    else this.refreshViews();
+    if (this.data.pinnedPaths.includes(path)) return;
+    this.data.pinnedPaths.push(path);
+    await this.persist();
   }
 
-  private queueRssFeedSync(file: TAbstractFile): void {
-    if (this.writingRssFeeds) return;
-    const path = this.asMarkdownPath(this.data.settings.rssFeedsPath || "13_RSS订阅/订阅列表.md");
-    if (file.path !== path) return;
-    if (this.rssSyncTimer !== undefined) window.clearTimeout(this.rssSyncTimer);
-    this.rssSyncTimer = window.setTimeout(() => void this.pollRssFeedsFromVault(), 400);
+  async removePin(path: string): Promise<void> {
+    this.data.pinnedPaths = this.data.pinnedPaths.filter(pin => pin !== path);
+    await this.persist();
   }
 
-  private async pollRssFeedsFromVault(): Promise<void> {
-    if (this.rssSyncInFlight) return;
-    this.rssSyncInFlight = true;
+  private async renamePins(file: TAbstractFile, oldPath: string): Promise<void> {
+    const next = this.data.pinnedPaths.map(path => {
+      if (path === oldPath) return file.path;
+      if (file instanceof TFolder && path.startsWith(oldPath + "/")) return file.path + path.slice(oldPath.length);
+      return path;
+    });
+    const unique = [...new Set(next)];
+    if (JSON.stringify(unique) === JSON.stringify(this.data.pinnedPaths)) return;
+    this.data.pinnedPaths = unique;
+    await this.persist();
+  }
+
+  async setTaskFocus(task: VaultTask, selected: boolean): Promise<void> {
+    if (this.focusBusy || this.completingTask) { new Notice("正在更新待办，请稍候"); return; }
+    this.focusBusy = true;
     try {
-      await this.syncRssFeedsFromVault();
-    } finally {
-      this.rssSyncInFlight = false;
-    }
-  }
-
-  private async fetchRssFeed(url: string): Promise<{ title: string; articles: Array<Omit<RssArticle, "id" | "feedId" | "feedTitle" | "read" | "saved">> }> {
-    const source = await this.requestSource(url, "application/rss+xml, application/atom+xml, application/xml, text/xml, */*");
-    const document = new DOMParser().parseFromString(source, "application/xml");
-    if (document.querySelector("parsererror")) throw new Error("invalid feed xml");
-    const channel = document.querySelector("channel");
-    const feedTitle = (channel?.querySelector("title")?.textContent || document.querySelector("feed > title")?.textContent || "").trim();
-    const nodes = Array.from(document.querySelectorAll("item, entry"));
-    const articles = nodes.map((node) => {
-      const title = (node.querySelector("title")?.textContent || "未命名文章").trim();
-      const atomLink = Array.from(node.querySelectorAll("link")).find((link) => !link.getAttribute("rel") || link.getAttribute("rel") === "alternate");
-      const rawLink = (atomLink?.getAttribute("href") || node.querySelector("link")?.textContent || node.querySelector("guid")?.textContent || "").trim();
-      let link = "";
-      try {
-        link = new URL(rawLink, url).toString();
-      } catch {
-        link = "";
-      }
-      const dateText = node.querySelector("pubDate, published, updated, date")?.textContent?.trim() || "";
-      const parsedDate = Date.parse(dateText);
-      const rawSummary = node.getElementsByTagName("content:encoded")[0]?.textContent
-        || node.querySelector("content, description, summary")?.textContent
-        || "";
-      const html = new DOMParser().parseFromString(rawSummary, "text/html");
-      const summary = (html.body.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
-      return { title, link, publishedAt: Number.isNaN(parsedDate) ? Date.now() : parsedDate, summary };
-    }).filter((article) => article.link);
-    if (!nodes.length) throw new Error("feed has no articles");
-    return { title: feedTitle, articles };
-  }
-
-  private mergeRssArticles(
-    feed: RssFeed,
-    incoming: Array<Omit<RssArticle, "id" | "feedId" | "feedTitle" | "read" | "saved">>
-  ): void {
-    incoming.forEach((entry) => {
-      if (this.data.dismissedRssLinks.includes(entry.link)) return;
-      const existing = this.data.rssArticles.find((article) => article.link === entry.link);
-      if (existing) {
-        existing.title = entry.title;
-        existing.summary = entry.summary;
-        existing.feedTitle = feed.title;
-        if (entry.publishedAt) existing.publishedAt = entry.publishedAt;
+      // Read current task state before enforcing the daily cap.
+      await this.scanVaultTasks();
+      const today = dateKey(new Date());
+      const current = this.vaultTasks.find(entry => entry.id === task.id && entry.rawLine === task.rawLine)
+        ?? (() => {
+          const candidates = this.vaultTasks.filter(entry => entry.path === task.path && entry.rawLine === task.rawLine);
+          return candidates.length === 1 ? candidates[0] : undefined;
+        })();
+      if (!current) { new Notice("待办已变化，请重新选择"); return; }
+      if (selected && current.focusDate === today) return;
+      if (!selected && current.focusDate !== today) return;
+      if (selected && this.vaultTasks.filter(entry => entry.focusDate === today).length >= FOCUS_LIMIT) {
+        new Notice("今日重点最多3项");
         return;
       }
-      this.data.rssArticles.push({
-        ...entry,
-        id: uid(),
-        feedId: feed.id,
-        feedTitle: feed.title,
-        read: false,
-        saved: false
+      const file = this.app.vault.getAbstractFileByPath(current.path);
+      if (!(file instanceof TFile)) { new Notice("待办来源已不存在"); return; }
+      let updated = false;
+      await this.app.vault.process(file, content => {
+        const lines = content.split("\n");
+        const index = this.findTaskLine(lines, current);
+        if (index < 0) return content;
+        const ending = lines[index].endsWith("\r") ? "\r" : "";
+        const base = (ending ? lines[index].slice(0, -1) : lines[index]).replace(FOCUS_MARKER, "");
+        lines[index] = (selected ? `${base} <!-- deck-focus:${today} -->` : base) + ending;
+        updated = true;
+        return lines.join("\n");
       });
-    });
-    this.data.rssArticles = this.data.rssArticles
-      .sort((a, b) => b.publishedAt - a.publishedAt)
-      .slice(0, 120);
+      if (!updated) new Notice("待办已变化，请重新选择");
+      await this.scanVaultTasks();
+    } finally {
+      this.focusBusy = false;
+    }
   }
 
   private async requestSource(url: string, accept: string): Promise<string> {
@@ -1624,25 +1033,45 @@ export default class QingjianHomePlugin extends Plugin {
 
   async updateTask(task: VaultTask, changes: { priority?: Priority }): Promise<void> {
     await this.changeTaskLine(task, (line) => {
-      let next = line;
+      const ending = line.endsWith("\r") ? "\r" : "";
+      const raw = ending ? line.slice(0, -1) : line;
+      const focus = raw.match(FOCUS_MARKER)?.[1];
+      let next = raw.replace(FOCUS_MARKER, "");
       if (changes.priority) {
         next = next.replace(/\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/, "");
         next += ` <!-- qj:${changes.priority} created:${task.createdDate} -->`;
       }
-      return next;
+      return (focus ? `${next} <!-- deck-focus:${focus} -->` : next) + ending;
     });
   }
 
   async completeTask(task: VaultTask): Promise<void> {
-    const completedDate = dateKey(new Date());
-    const path = this.asMarkdownPath(this.data.settings.completedTasksPath);
-    const file = await this.getOrCreateFile(path, "# 已完成待办\n");
-    await this.app.vault.append(
-      file,
-      `\n- [x] ${task.text.replace(/\n/g, " ")}（创建：${task.createdDate}；完成：${completedDate}）`
-    );
-    await this.changeTaskLine(task, () => null);
-    new Notice(`已归档到 ${path}`);
+    if (this.completingTask || this.focusBusy) { new Notice("正在更新待办，请稍候"); return; }
+    this.completingTask = true;
+    try {
+      const source = this.app.vault.getAbstractFileByPath(task.path);
+      if (!(source instanceof TFile)) { new Notice("找不到待办的来源笔记"); return; }
+      const original = await this.app.vault.read(source);
+      if (this.findTaskLine(original.split("\n"), task) < 0) {
+        new Notice("待办已完成或来源内容已变化，请刷新后重试");
+        await this.scanVaultTasks();
+        return;
+      }
+      const completedDate = dateKey(new Date());
+      const path = this.asMarkdownPath(this.data.settings.completedTasksPath);
+      const file = await this.getOrCreateFile(path, "# 已完成待办\n");
+      await this.app.vault.append(file, `\n- [x] ${task.text.replace(/\n/g, " ")}（创建：${task.createdDate}；完成：${completedDate}）`);
+      try {
+        const removed = await this.changeTaskLine(task, () => null);
+        if (removed) new Notice(`已归档到 ${path}`);
+        else new Notice("已写入归档，但原待办发生变化；请检查来源及归档，避免重复操作。", 8000);
+      } catch (error) {
+        new Notice("已写入归档，但移除来源未确认；请检查来源及归档，避免重复操作。", 8000);
+        throw error;
+      }
+    } finally {
+      this.completingTask = false;
+    }
   }
 
   async deleteTask(task: VaultTask): Promise<void> {
@@ -1853,9 +1282,6 @@ export default class QingjianHomePlugin extends Plugin {
   }
 
   private async initializeHome(): Promise<void> {
-    await this.ensureRssFavoritesFolder();
-    await this.syncRssFeedsFromVault(false);
-    if (this.data.rssFeeds.length) await this.refreshAllRssFeeds(false);
     await this.migrateLegacyTasks();
     await this.scanVaultTasks();
     if (this.data.settings.openOnStartup) await this.openHome();
@@ -1887,12 +1313,14 @@ export default class QingjianHomePlugin extends Plugin {
           return;
         }
         if (insideCodeFence) return;
-        const match = rawLine.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/);
+        const taskLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        const match = taskLine.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/);
         if (!match) return;
         if (match[1].toLowerCase() === "x") return;
+        const focusDate = rawLine.match(FOCUS_MARKER)?.[1];
         const metadata = rawLine.match(/<!--\s*qj:(urgent|later)(?:\s+created:(\d{4}-\d{2}-\d{2}))?\s*-->/);
         const priority: Priority = metadata?.[1] === "urgent" ? "urgent" : "later";
-        const withoutMetadata = match[2].replace(/\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/, "").trim();
+        const withoutMetadata = match[2].replace(FOCUS_MARKER, "").replace(/\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/, "").trim();
         const visibleDate = withoutMetadata.match(/（创建：(\d{4}-\d{2}-\d{2})）\s*$/);
         const createdDate = metadata?.[2] || visibleDate?.[1] || dateKey(new Date(file.stat.ctime));
         const text = withoutMetadata.replace(/\s*（创建：\d{4}-\d{2}-\d{2}）\s*$/, "").trim();
@@ -1904,7 +1332,8 @@ export default class QingjianHomePlugin extends Plugin {
           path: file.path,
           lineNumber,
           rawLine,
-          createdDate
+          createdDate,
+          focusDate
         });
       });
     }
@@ -1929,26 +1358,32 @@ export default class QingjianHomePlugin extends Plugin {
     await this.saveData(this.data);
   }
 
-  private async changeTaskLine(task: VaultTask, transform: (line: string) => string | null): Promise<void> {
+  private findTaskLine(lines: string[], task: VaultTask): number {
+    if (lines[task.lineNumber] === task.rawLine) return task.lineNumber;
+    const matches = lines.map((line, index) => line === task.rawLine ? index : -1).filter(index => index >= 0);
+    return matches.length === 1 ? matches[0] : -1;
+  }
+
+  private async changeTaskLine(task: VaultTask, transform: (line: string) => string | null): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(task.path);
     if (!(file instanceof TFile)) {
       new Notice("找不到待办的来源笔记");
-      return;
+      return false;
     }
-    const content = await this.app.vault.read(file);
-    const lines = content.split("\n");
-    let index = task.lineNumber;
-    if (lines[index] !== task.rawLine) index = lines.indexOf(task.rawLine);
-    if (index < 0) {
-      new Notice("来源内容已变化，请稍后重试");
-      await this.scanVaultTasks();
-      return;
-    }
-    const next = transform(lines[index]);
-    if (next === null) lines.splice(index, 1);
-    else lines[index] = next;
-    await this.app.vault.modify(file, lines.join("\n"));
+    let changed = false;
+    await this.app.vault.process(file, content => {
+      const lines = content.split("\n");
+      const index = this.findTaskLine(lines, task);
+      if (index < 0) return content;
+      const next = transform(lines[index]);
+      if (next === null) lines.splice(index, 1);
+      else lines[index] = next;
+      changed = true;
+      return lines.join("\n");
+    });
+    if (!changed) new Notice("来源内容已变化，请稍后重试");
     await this.scanVaultTasks();
+    return changed;
   }
 
   private refreshViews(): void {
