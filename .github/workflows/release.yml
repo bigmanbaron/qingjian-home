@@ -33,4 +33,4 @@ jobs:
           fi
           gh release create "$VERSION" main.js manifest.json styles.css \
             --target "$GITHUB_SHA" --title "$NAME $VERSION" \
-            --notes "Deck homepage 1.0.0: choose up to three daily focus tasks, pin notes and folders, show four recent notes with More/Less, fix mobile wrapping, and remove RSS fetching and UI. Existing RSS notes and settings are retained. Requires Obsidian 1.7.2 or later; plugin ID remains unchanged."
+            --notes "Deck homepage 1.1.0: customizable module visibility, collapse and order, scoped folder updates, optional Markdown task due dates and filters, and a compact theme-aware layout. Existing notes, tasks, reminders and settings are preserved; duplicate daily-note shortcut consolidated. Requires Obsidian 1.7.2 or later."

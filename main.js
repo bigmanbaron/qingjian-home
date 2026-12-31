@@ -34,6 +34,55 @@ function asyncEvent(handler) {
 }
 var VIEW_TYPE = "qingjian-home-view";
 var FOCUS_LIMIT = 3;
+var MODULES = [
+  ["focus", "\u4ECA\u65E5\u91CD\u70B9"],
+  ["pins", "\u5E38\u7528\u7B14\u8BB0"],
+  ["tasks", "\u5F85\u529E\u6E05\u5355"],
+  ["team", "\u56E2\u961F\u52A8\u6001"],
+  ["moments", "\u6BCF\u65E5\u77AC\u95F4"],
+  ["reminders", "\u5B9A\u65F6\u63D0\u9192"],
+  ["quick", "\u5FEB\u6377\u5165\u53E3"],
+  ["quality", "\u4F18\u8D28\u5185\u5BB9\u6536\u96C6"],
+  ["recent", "\u6700\u8FD1\u7B14\u8BB0"]
+];
+var MODULE_IDS = MODULES.map(([id]) => id);
+var DUE_MARKER = /\s*<!--\s*deck-due:(\d{4}-\d{2}-\d{2})\s*-->\s*$/;
+var TASK_META = /\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/;
+function validDateKey(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = /* @__PURE__ */ new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(12, 0, 0, 0);
+  return year >= 1e3 && dateKey(date) === value;
+}
+function getDueDate(line) {
+  var _a;
+  const value = (_a = line.replace(FOCUS_MARKER, "").replace(TASK_META, "").match(DUE_MARKER)) == null ? void 0 : _a[1];
+  return validDateKey(value) ? value : void 0;
+}
+function setDueMarker(line, due) {
+  var _a, _b, _c, _d;
+  const ending = line.endsWith("\r") ? "\r" : "";
+  let raw = ending ? line.slice(0, -1) : line;
+  const focus = (_b = (_a = raw.match(FOCUS_MARKER)) == null ? void 0 : _a[0]) != null ? _b : "";
+  raw = raw.replace(FOCUS_MARKER, "");
+  const meta = (_d = (_c = raw.match(TASK_META)) == null ? void 0 : _c[0]) != null ? _d : "";
+  raw = raw.replace(TASK_META, "").replace(DUE_MARKER, "");
+  return raw + (due ? ` <!-- deck-due:${due} -->` : "") + meta + focus + ending;
+}
+function moduleOrder(value) {
+  const ids = Array.isArray(value) ? value.filter((v) => MODULE_IDS.includes(v)) : [];
+  return [.../* @__PURE__ */ new Set([...ids, ...MODULE_IDS])];
+}
+function moduleSelection(value) {
+  return Array.isArray(value) ? [...new Set(value.filter((v) => MODULE_IDS.includes(v)))] : [];
+}
+function weekEnd(now) {
+  const end = new Date(now);
+  end.setDate(end.getDate() + (7 - end.getDay()) % 7);
+  return dateKey(end);
+}
 var FOCUS_MARKER = /\s*<!--\s*deck-focus:(\d{4}-\d{2}-\d{2})\s*-->\s*$/;
 var DEFAULT_DATA = {
   schemaVersion: 1,
@@ -47,7 +96,12 @@ var DEFAULT_DATA = {
     dailyNotesFolder: "\u65E5\u8BB0",
     taskInboxPath: "\u5F85\u529E\u6536\u96C6.md",
     completedTasksPath: "10_\u5DF2\u5B8C\u6210\u5F85\u529E/\u5DF2\u5B8C\u6210\u5F85\u529E.md",
-    qualityContentFolder: "11_\u4F18\u8D28\u5185\u5BB9\u6536\u96C6"
+    qualityContentFolder: "11_\u4F18\u8D28\u5185\u5BB9\u6536\u96C6",
+    moduleOrder: [...MODULE_IDS],
+    hiddenModules: [],
+    collapsedModules: [],
+    compact: true,
+    teamFolders: []
   }
 };
 function uid() {
@@ -109,10 +163,52 @@ var FocusPicker = class extends import_obsidian.FuzzySuggestModal {
     this.choose(task);
   }
 };
+var DueDateModal = class extends import_obsidian.Modal {
+  constructor(app, task, save) {
+    super(app);
+    this.task = task;
+    this.save = save;
+  }
+  onOpen() {
+    var _a;
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle("\u5F85\u529E\u622A\u6B62\u65E5\u671F");
+    contentEl.createEl("p", { text: this.task.text });
+    const input = contentEl.createEl("input", { type: "date", attr: { "aria-label": "\u622A\u6B62\u65E5\u671F" } });
+    input.value = (_a = this.task.dueDate) != null ? _a : "";
+    const buttons = contentEl.createDiv({ cls: "qj-inline-actions" });
+    const clear = buttons.createEl("button", { text: "\u6E05\u9664\u622A\u6B62\u65E5" });
+    const apply = buttons.createEl("button", { text: "\u4FDD\u5B58", cls: "mod-cta" });
+    const commit = async (due) => {
+      if (due !== null && !validDateKey(due)) {
+        new import_obsidian.Notice("\u8BF7\u9009\u62E9\u6709\u6548\u65E5\u671F");
+        return;
+      }
+      clear.disabled = true;
+      apply.disabled = true;
+      try {
+        await this.save(due);
+        this.close();
+      } finally {
+        clear.disabled = false;
+        apply.disabled = false;
+      }
+    };
+    clear.addEventListener("click", asyncEvent(async () => commit(null)));
+    apply.addEventListener("click", asyncEvent(async () => commit(input.value || null)));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
 var QingjianHomeView = class extends import_obsidian.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.taskFilter = "all";
+    this.editLayout = false;
+    this.showAllTeam = false;
+    this.layoutBusy = false;
     this.showCompletedTasks = false;
     this.showAllRecent = false;
     this.drafts = /* @__PURE__ */ new Map();
@@ -135,21 +231,72 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     root.empty();
     root.addClass("qingjian-home");
     this.renderHeader(root);
-    const top = root.createDiv({ cls: "qj-grid qj-top-grid" });
-    this.renderFocus(top);
-    this.renderPins(top);
-    const grid = root.createDiv({ cls: "qj-grid" });
-    const main = grid.createDiv({ cls: "qj-column qj-column-main" });
-    const side = grid.createDiv({ cls: "qj-column qj-column-side" });
-    const modules = [
-      { column: main, render: () => this.renderTasks(main) },
-      { column: main, render: () => this.renderMoments(main) },
-      { column: side, render: () => this.renderReminders(side) },
-      { column: side, render: () => this.renderQuickActions(side) },
-      { column: side, render: () => this.renderQualityContent(side) },
-      { column: side, render: () => this.renderRecent(side) }
-    ];
-    modules.forEach((module2) => module2.render());
+    root.toggleClass("qj-compact", this.plugin.data.settings.compact);
+    if (this.editLayout) this.renderLayoutEditor(root);
+    const grid = root.createDiv({ cls: "qj-grid qj-module-grid" });
+    const settings = this.plugin.data.settings;
+    const renderers = {
+      focus: (p) => this.renderFocus(p),
+      pins: (p) => this.renderPins(p),
+      tasks: (p) => this.renderTasks(p),
+      team: (p) => this.renderTeam(p),
+      moments: (p) => this.renderMoments(p),
+      reminders: (p) => this.renderReminders(p),
+      quick: (p) => this.renderQuickActions(p),
+      quality: (p) => this.renderQualityContent(p),
+      recent: (p) => this.renderRecent(p)
+    };
+    for (const id of settings.moduleOrder) {
+      if (settings.hiddenModules.includes(id)) continue;
+      const wrapper = grid.createDiv({ cls: "qj-module" });
+      wrapper.dataset.module = id;
+      renderers[id](wrapper);
+    }
+    if (!grid.children.length) this.emptyState(grid, "\u6240\u6709\u6A21\u5757\u5DF2\u9690\u85CF\uFF0C\u70B9\u51FB\u300C\u5E03\u5C40\u300D\u6062\u590D\u663E\u793A");
+  }
+  async changeLayout(change) {
+    if (this.layoutBusy) return;
+    this.layoutBusy = true;
+    try {
+      change();
+      await this.plugin.persist();
+    } finally {
+      this.layoutBusy = false;
+    }
+  }
+  renderLayoutEditor(root) {
+    const settings = this.plugin.data.settings;
+    const panel = root.createDiv({ cls: "qj-card qj-layout-editor" });
+    panel.createEl("h2", { text: "\u9996\u9875\u5E03\u5C40" });
+    const rows = panel.createDiv({ cls: "qj-layout-list" });
+    settings.moduleOrder.forEach((id, index) => {
+      var _a, _b;
+      const row = rows.createDiv({ cls: "qj-layout-row" });
+      const name = (_b = (_a = MODULES.find(([key]) => key === id)) == null ? void 0 : _a[1]) != null ? _b : id;
+      const toggle = row.createEl("input", { type: "checkbox", attr: { "aria-label": `\u663E\u793A${name}` } });
+      toggle.checked = !settings.hiddenModules.includes(id);
+      toggle.addEventListener("change", asyncEvent(async () => this.changeLayout(() => {
+        settings.hiddenModules = toggle.checked ? settings.hiddenModules.filter((x) => x !== id) : [...settings.hiddenModules, id];
+      })));
+      row.createSpan({ text: name });
+      for (const [offset, label] of [[-1, "\u4E0A\u79FB"], [1, "\u4E0B\u79FB"]]) {
+        const button = row.createEl("button", { text: offset < 0 ? "\u2191" : "\u2193", attr: { "aria-label": `${label}${name}` } });
+        button.disabled = index + offset < 0 || index + offset >= settings.moduleOrder.length;
+        button.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+          const order = [...settings.moduleOrder];
+          const pos = order.indexOf(id);
+          if (pos + offset < 0 || pos + offset >= order.length) return;
+          [order[pos], order[pos + offset]] = [order[pos + offset], order[pos]];
+          settings.moduleOrder = order;
+        })));
+      }
+    });
+    const restore = panel.createEl("button", { text: "\u6062\u590D\u9ED8\u8BA4\u5E03\u5C40", cls: "qj-dashboard-add" });
+    restore.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+      settings.moduleOrder = [...MODULE_IDS];
+      settings.hiddenModules = [];
+      settings.collapsedModules = [];
+    })));
   }
   renderHeader(root) {
     const now = /* @__PURE__ */ new Date();
@@ -166,8 +313,18 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
         weekday: "long"
       }).format(now)}`
     });
-    const todayButton = header.createEl("button", { text: "\u6253\u5F00\u4ECA\u65E5\u65E5\u8BB0", cls: "qj-primary" });
-    todayButton.addEventListener("click", () => void this.plugin.openDailyNote(now));
+    const actions = header.createDiv({ cls: "qj-header-actions" });
+    const todayButton = actions.createEl("button", { text: "\u4ECA\u65E5\u65E5\u8BB0", cls: "qj-primary" });
+    todayButton.addEventListener("click", asyncEvent(async () => this.plugin.openDailyNote(now)));
+    const density = actions.createEl("button", { text: this.plugin.data.settings.compact ? "\u7D27\u51D1" : "\u6807\u51C6", attr: { "aria-label": "\u5207\u6362\u7D27\u51D1\u6A21\u5F0F", "aria-pressed": String(this.plugin.data.settings.compact) } });
+    density.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+      this.plugin.data.settings.compact = !this.plugin.data.settings.compact;
+    })));
+    const layout = actions.createEl("button", { text: this.editLayout ? "\u5B8C\u6210" : "\u5E03\u5C40", attr: { "aria-expanded": String(this.editLayout) } });
+    layout.addEventListener("click", () => {
+      this.editLayout = !this.editLayout;
+      this.render();
+    });
   }
   card(parent, title, subtitle) {
     const card = parent.createDiv({ cls: "qj-card" });
@@ -175,7 +332,21 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const text = heading.createDiv();
     text.createEl("h2", { text: title });
     if (subtitle) text.createSpan({ text: subtitle });
-    return card;
+    const id = parent.dataset.module;
+    const collapsed = !!id && this.plugin.data.settings.collapsedModules.includes(id);
+    const body = card.createDiv({ cls: "qj-card-body" });
+    body.hidden = collapsed;
+    if (id) {
+      const collapse = heading.createEl("button", { text: collapsed ? "\u5C55\u5F00" : "\u6536\u8D77", cls: "qj-collapse", attr: {
+        "aria-expanded": String(!collapsed),
+        "aria-label": `${collapsed ? "\u5C55\u5F00" : "\u6536\u8D77"}${title}`
+      } });
+      collapse.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+        const settings = this.plugin.data.settings;
+        settings.collapsedModules = collapsed ? settings.collapsedModules.filter((x) => x !== id) : [...settings.collapsedModules, id];
+      })));
+    }
+    return body;
   }
   renderFocus(parent) {
     const today = dateKey(/* @__PURE__ */ new Date());
@@ -201,7 +372,7 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       const link = body.createEl("button", { cls: "qj-dashboard-link", text: task.text });
       link.setAttr("title", task.path);
       link.addEventListener("click", asyncEvent(async () => this.plugin.openTaskSource(task)));
-      body.createDiv({ cls: "qj-muted", text: task.priority === "urgent" ? "\u6025" : "\u7F13" });
+      body.createDiv({ cls: "qj-muted", text: (task.priority === "urgent" ? "\u6025" : "\u7F13") + (task.dueDate ? ` \xB7 \u622A\u6B62 ${task.dueDate}` : "") });
       const remove = row.createEl("button", { cls: "qj-dashboard-action", text: "\u53D6\u6D88" });
       remove.setAttr("aria-label", "\u53D6\u6D88\u4ECA\u65E5\u91CD\u70B9");
       remove.addEventListener("click", asyncEvent(async () => this.plugin.setTaskFocus(task, false)));
@@ -297,18 +468,35 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const input = form.createEl("input", { type: "text", placeholder: "\u6DFB\u52A0\u4E00\u9879\u5F85\u529E\u2026" });
     this.bindDraft(input, "task-text");
     const add = form.createEl("button", { text: "\u6DFB\u52A0", cls: "qj-primary" });
+    const deadlineRow = card.createDiv({ cls: "qj-deadline-row" });
+    deadlineRow.createSpan({ text: "\u622A\u6B62\u65E5\u671F\uFF08\u53EF\u9009\uFF09", cls: "qj-muted" });
+    const deadline = deadlineRow.createEl("input", { type: "date", attr: { "aria-label": "\u65B0\u5F85\u529E\u622A\u6B62\u65E5\u671F" } });
+    this.bindDraft(deadline, "task-due");
     const submit = async () => {
       const text = input.value.trim();
       if (!text) return;
-      this.clearDraft("task-text");
-      await this.plugin.addTask(text, priorityButton.dataset.priority === "later" ? "later" : "urgent");
+      const due = deadline.value || void 0;
+      if (due && !validDateKey(due)) {
+        new import_obsidian.Notice("\u8BF7\u9009\u62E9\u6709\u6548\u7684\u622A\u6B62\u65E5\u671F");
+        return;
+      }
+      add.disabled = true;
+      try {
+        await this.plugin.addTask(text, priorityButton.dataset.priority === "later" ? "later" : "urgent", due);
+        this.clearDraft("task-text", "task-due");
+        this.render();
+      } finally {
+        add.disabled = false;
+      }
     };
-    add.addEventListener("click", () => void submit());
+    add.addEventListener("click", asyncEvent(async () => {
+      if (!add.disabled) await submit();
+    }));
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void submit();
+      if (event.key === "Enter" && !add.disabled) void submit().catch(reportAsyncError);
     });
     const filters = card.createDiv({ cls: "qj-filters" });
-    [{ key: "all", label: "\u5168\u90E8" }, { key: "urgent", label: "\u6025" }, { key: "later", label: "\u7F13" }].forEach(({ key, label }) => {
+    [{ key: "all", label: "\u5168\u90E8" }, { key: "urgent", label: "\u6025" }, { key: "later", label: "\u7F13" }, { key: "today", label: "\u4ECA\u65E5\u5230\u671F" }, { key: "week", label: "\u672C\u5468" }, { key: "overdue", label: "\u903E\u671F" }].forEach(({ key, label }) => {
       const button = filters.createEl("button", { text: label });
       button.toggleClass("is-active", this.taskFilter === key);
       button.addEventListener("click", () => {
@@ -324,7 +512,23 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       this.showCompletedTasks = !this.showCompletedTasks;
       this.render();
     });
-    const tasks = this.plugin.vaultTasks.filter((task) => this.taskFilter === "all" || task.priority === this.taskFilter);
+    const today = dateKey(/* @__PURE__ */ new Date());
+    const end = weekEnd(/* @__PURE__ */ new Date());
+    const tasks = this.plugin.vaultTasks.filter((task) => {
+      switch (this.taskFilter) {
+        case "all":
+          return true;
+        case "urgent":
+        case "later":
+          return task.priority === this.taskFilter;
+        case "today":
+          return task.dueDate === today;
+        case "week":
+          return !!task.dueDate && task.dueDate >= today && task.dueDate <= end;
+        case "overdue":
+          return !!task.dueDate && task.dueDate < today;
+      }
+    });
     if (!tasks.length) this.emptyState(list, "\u8FD9\u91CC\u5F88\u6E05\u723D\uFF0C\u6682\u65F6\u6CA1\u6709\u5F85\u529E");
     tasks.forEach((task) => {
       const row = list.createDiv({ cls: `qj-list-item${task.completed ? " is-complete" : ""}` });
@@ -345,6 +549,12 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       taskText.setAttr("title", `\u6253\u5F00\u6765\u6E90\uFF1A${task.path}`);
       taskText.addEventListener("click", () => void this.plugin.openTaskSource(task));
       body.createDiv({ text: `\u521B\u5EFA ${task.createdDate}${task.focusDate === dateKey(/* @__PURE__ */ new Date()) ? " \xB7 \u4ECA\u65E5\u91CD\u70B9" : ""}`, cls: "qj-muted qj-task-date" });
+      const dueButton = body.createEl("button", {
+        text: task.dueDate ? `${task.dueDate < today ? "\u903E\u671F" : "\u622A\u6B62"} ${task.dueDate}` : "+ \u622A\u6B62\u65E5\u671F",
+        cls: `qj-due-chip${task.dueDate && task.dueDate < today ? " is-overdue" : ""}`
+      });
+      dueButton.setAttr("aria-label", `\u7F16\u8F91\u622A\u6B62\u65E5\u671F\uFF1A${task.text}`);
+      dueButton.addEventListener("click", () => new DueDateModal(this.app, task, (due) => this.plugin.setTaskDue(task, due)).open());
       const remove = row.createEl("button", { text: "\xD7", cls: "qj-icon-button" });
       remove.setAttr("aria-label", "\u5220\u9664\u5F85\u529E");
       remove.addEventListener("click", asyncEvent(async () => {
@@ -496,7 +706,6 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
     const actions = card.createDiv({ cls: "qj-quick-grid" });
     const items = [
       { label: "\u65B0\u5EFA\u7B14\u8BB0", action: () => void this.plugin.createQuickNote() },
-      { label: "\u4ECA\u65E5\u65E5\u8BB0", action: () => void this.plugin.openDailyNote(/* @__PURE__ */ new Date()) },
       { label: "\u641C\u7D22", action: () => this.executeCommand("global-search:open") },
       { label: "\u547D\u4EE4\u9762\u677F", action: () => this.executeCommand("command-palette:open") }
     ];
@@ -555,9 +764,62 @@ var QingjianHomeView = class extends import_obsidian.ItemView {
       await this.plugin.saveQualityContent(titleInput.value.trim(), content);
     }));
   }
+  teamFiles() {
+    const folders = this.plugin.data.settings.teamFolders;
+    return this.app.vault.getMarkdownFiles().filter((file) => folders.some((folder) => file.path.startsWith(folder + "/"))).sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
+  }
+  renderTeam(parent) {
+    var _a, _b;
+    const folders = this.plugin.data.settings.teamFolders;
+    const files = this.teamFiles();
+    const card = this.card(parent, "\u56E2\u961F\u52A8\u6001", "\u6307\u5B9A\u6587\u4EF6\u5939 \xB7 \u6700\u8FD1\u4FEE\u6539");
+    const controls = card.createDiv({ cls: "qj-team-sources" });
+    for (const folder of folders) {
+      const row = controls.createDiv({ cls: "qj-team-source" });
+      row.createSpan({ text: folder + (this.app.vault.getAbstractFileByPath(folder) instanceof import_obsidian.TFolder ? "" : "\uFF08\u4E0D\u5B58\u5728\uFF09"), cls: "qj-muted" });
+      const remove = row.createEl("button", { text: "\u79FB\u9664", cls: "qj-dashboard-action", attr: { "aria-label": `\u79FB\u9664\u52A8\u6001\u6765\u6E90 ${folder}` } });
+      remove.addEventListener("click", asyncEvent(async () => {
+        this.plugin.data.settings.teamFolders = this.plugin.data.settings.teamFolders.filter((p) => p !== folder);
+        await this.plugin.persist();
+      }));
+    }
+    const choose = controls.createEl("button", { text: "+ \u9009\u62E9\u52A8\u6001\u6587\u4EF6\u5939", cls: "qj-dashboard-add" });
+    choose.addEventListener("click", () => new NotePicker(this.app, (file) => {
+      if (!(file instanceof import_obsidian.TFolder) || this.plugin.data.settings.teamFolders.includes(file.path)) return;
+      this.plugin.data.settings.teamFolders.push(file.path);
+      void this.plugin.persist().catch(reportAsyncError);
+    }, "\u9009\u62E9\u56E2\u961F\u52A8\u6001\u6587\u4EF6\u5939\u2026", (file) => file instanceof import_obsidian.TFolder && !folders.includes(file.path)).open());
+    if (!folders.length) {
+      this.emptyState(card, "\u9009\u62E9\u56E2\u961F\u7B80\u62A5\u3001\u9879\u76EE\u7B14\u8BB0\u6240\u5728\u6587\u4EF6\u5939\u540E\u81EA\u52A8\u663E\u793A\u66F4\u65B0");
+      return;
+    }
+    const list = card.createDiv({ cls: "qj-recent qj-team-list" });
+    if (!files.length) this.emptyState(list, "\u6240\u9009\u6587\u4EF6\u5939\u6682\u65E0\u7B14\u8BB0");
+    for (const file of this.showAllTeam ? files : files.slice(0, 4)) {
+      const button = list.createEl("button", { cls: "qj-recent-note" });
+      button.setAttr("title", file.path);
+      button.createSpan({ text: file.basename, cls: "qj-recent-title" });
+      button.createSpan({ text: `${(_b = (_a = file.parent) == null ? void 0 : _a.path) != null ? _b : ""} \xB7 ${displayTime(file.stat.mtime)}`, cls: "qj-recent-time" });
+      button.addEventListener("click", asyncEvent(async () => {
+        const current = this.app.vault.getAbstractFileByPath(file.path);
+        if (current instanceof import_obsidian.TFile) await this.app.workspace.getLeaf(false).openFile(current);
+        else new import_obsidian.Notice("\u7B14\u8BB0\u5DF2\u79FB\u52A8\u6216\u5220\u9664");
+      }));
+    }
+    if (files.length > 4) {
+      const toggle = card.createEl("button", { cls: "qj-recent-toggle", text: this.showAllTeam ? "Less / \u6536\u8D77" : `More / \u66F4\u591A\uFF08${files.length - 4}\uFF09`, attr: { "aria-expanded": String(this.showAllTeam) } });
+      toggle.addEventListener("click", () => {
+        this.showAllTeam = !this.showAllTeam;
+        this.render();
+      });
+    } else this.showAllTeam = false;
+  }
   renderRecent(parent) {
-    const card = this.card(parent, "\u6700\u8FD1\u7B14\u8BB0");
-    const files = [...this.app.vault.getMarkdownFiles()].sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
+    const settings = this.plugin.data.settings;
+    const separateTeam = !settings.hiddenModules.includes("team") && settings.teamFolders.length > 0;
+    const excluded = separateTeam ? new Set(this.teamFiles().map((file) => file.path)) : /* @__PURE__ */ new Set();
+    const card = this.card(parent, "\u6700\u8FD1\u7B14\u8BB0", separateTeam ? "\u4E0D\u91CD\u590D\u663E\u793A\u56E2\u961F\u52A8\u6001\u6765\u6E90" : void 0);
+    const files = this.app.vault.getMarkdownFiles().filter((file) => !excluded.has(file.path)).sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
     const list = card.createDiv({ cls: "qj-recent" });
     const limit = 4;
     if (files.length <= limit) this.showAllRecent = false;
@@ -648,7 +910,7 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
     this.readingPositions = {};
   }
   async onload() {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     const saved = await this.loadData();
     this.data = {
       ...saved,
@@ -658,7 +920,15 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
       moments: (_c = saved == null ? void 0 : saved.moments) != null ? _c : [],
       reminders: (_d = saved == null ? void 0 : saved.reminders) != null ? _d : [],
       pinnedPaths: Array.isArray(saved == null ? void 0 : saved.pinnedPaths) ? [...new Set(saved.pinnedPaths.filter((path) => typeof path === "string" && path.length > 0 && path !== "/"))] : [],
-      settings: { ...DEFAULT_DATA.settings, ...(_e = saved == null ? void 0 : saved.settings) != null ? _e : {} }
+      settings: {
+        ...DEFAULT_DATA.settings,
+        ...(_e = saved == null ? void 0 : saved.settings) != null ? _e : {},
+        moduleOrder: moduleOrder((_f = saved == null ? void 0 : saved.settings) == null ? void 0 : _f.moduleOrder),
+        hiddenModules: moduleSelection((_g = saved == null ? void 0 : saved.settings) == null ? void 0 : _g.hiddenModules),
+        collapsedModules: moduleSelection((_h = saved == null ? void 0 : saved.settings) == null ? void 0 : _h.collapsedModules),
+        compact: typeof ((_i = saved == null ? void 0 : saved.settings) == null ? void 0 : _i.compact) === "boolean" ? saved.settings.compact : true,
+        teamFolders: Array.isArray((_j = saved == null ? void 0 : saved.settings) == null ? void 0 : _j.teamFolders) ? [...new Set(saved.settings.teamFolders.filter((p) => typeof p === "string" && p.trim() && p !== "/"))] : []
+      }
     };
     this.registerView(VIEW_TYPE, (leaf) => new QingjianHomeView(leaf, this));
     this.addRibbonIcon("home", "\u6253\u5F00\u9996\u9875", () => void this.openHome());
@@ -797,8 +1067,13 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
       return path;
     });
     const unique = [...new Set(next)];
-    if (JSON.stringify(unique) === JSON.stringify(this.data.pinnedPaths)) return;
+    const folders = [...new Set(this.data.settings.teamFolders.map((path) => {
+      if (file instanceof import_obsidian.TFolder && (path === oldPath || path.startsWith(oldPath + "/"))) return file.path + path.slice(oldPath.length);
+      return path;
+    }))];
+    if (JSON.stringify(unique) === JSON.stringify(this.data.pinnedPaths) && JSON.stringify(folders) === JSON.stringify(this.data.settings.teamFolders)) return;
     this.data.pinnedPaths = unique;
+    this.data.settings.teamFolders = folders;
     await this.persist();
   }
   async setTaskFocus(task, selected) {
@@ -869,13 +1144,26 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
     }
     throw lastError instanceof Error ? lastError : new Error("\u65E0\u6CD5\u8BBF\u95EE\u6E90\u7AD9");
   }
-  async addTask(text, priority) {
+  async addTask(text, priority, dueDate) {
+    if (dueDate && !validDateKey(dueDate)) throw new Error("Invalid due date");
     const path = this.asMarkdownPath(this.data.settings.taskInboxPath);
     const file = await this.getOrCreateFile(path, "# \u5F85\u529E\u6536\u96C6\n");
     const createdDate = dateKey(/* @__PURE__ */ new Date());
-    await this.app.vault.append(file, `
-- [ ] ${text.replace(/\n/g, " ")}\uFF08\u521B\u5EFA\uFF1A${createdDate}\uFF09 <!-- qj:${priority} created:${createdDate} -->`);
+    await this.app.vault.process(file, (content) => content + (content.includes("\r\n") ? "\r\n" : "\n") + `- [ ] ${text.replace(/\n/g, " ")}\uFF08\u521B\u5EFA\uFF1A${createdDate}\uFF09${dueDate ? ` <!-- deck-due:${dueDate} -->` : ""} <!-- qj:${priority} created:${createdDate} -->`);
     await this.scanVaultTasks();
+  }
+  async setTaskDue(task, due) {
+    if (due !== null && !validDateKey(due)) throw new Error("Invalid due date");
+    if (this.focusBusy || this.completingTask) {
+      new import_obsidian.Notice("\u6B63\u5728\u66F4\u65B0\u5F85\u529E\uFF0C\u8BF7\u7A0D\u5019");
+      return;
+    }
+    this.focusBusy = true;
+    try {
+      await this.changeTaskLine(task, (line) => setDueMarker(line, due));
+    } finally {
+      this.focusBusy = false;
+    }
   }
   async updateTask(task, changes) {
     await this.changeTaskLine(task, (line) => {
@@ -912,8 +1200,7 @@ var QingjianHomePlugin = class extends import_obsidian.Plugin {
       const completedDate = dateKey(/* @__PURE__ */ new Date());
       const path = this.asMarkdownPath(this.data.settings.completedTasksPath);
       const file = await this.getOrCreateFile(path, "# \u5DF2\u5B8C\u6210\u5F85\u529E\n");
-      await this.app.vault.append(file, `
-- [x] ${task.text.replace(/\n/g, " ")}\uFF08\u521B\u5EFA\uFF1A${task.createdDate}\uFF1B\u5B8C\u6210\uFF1A${completedDate}\uFF09`);
+      await this.app.vault.process(file, (content) => content + (content.includes("\r\n") ? "\r\n" : "\n") + `- [x] ${task.text.replace(/\n/g, " ")}${task.dueDate ? `\uFF08\u622A\u6B62\uFF1A${task.dueDate}\uFF09` : ""}\uFF08\u521B\u5EFA\uFF1A${task.createdDate}\uFF1B\u5B8C\u6210\uFF1A${completedDate}\uFF09`);
       try {
         const removed = await this.changeTaskLine(task, () => null);
         if (removed) new import_obsidian.Notice(`\u5DF2\u5F52\u6863\u5230 ${path}`);
@@ -1181,7 +1468,8 @@ ${content}
         const focusDate = (_a = rawLine.match(FOCUS_MARKER)) == null ? void 0 : _a[1];
         const metadata = rawLine.match(/<!--\s*qj:(urgent|later)(?:\s+created:(\d{4}-\d{2}-\d{2}))?\s*-->/);
         const priority = (metadata == null ? void 0 : metadata[1]) === "urgent" ? "urgent" : "later";
-        const withoutMetadata = match[2].replace(FOCUS_MARKER, "").replace(/\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/, "").trim();
+        const dueDate = getDueDate(rawLine);
+        const withoutMetadata = match[2].replace(FOCUS_MARKER, "").replace(TASK_META, "").replace(DUE_MARKER, "").trim();
         const visibleDate = withoutMetadata.match(/（创建：(\d{4}-\d{2}-\d{2})）\s*$/);
         const createdDate = (metadata == null ? void 0 : metadata[2]) || (visibleDate == null ? void 0 : visibleDate[1]) || dateKey(new Date(file.stat.ctime));
         const text = withoutMetadata.replace(/\s*（创建：\d{4}-\d{2}-\d{2}）\s*$/, "").trim();
@@ -1194,7 +1482,8 @@ ${content}
           lineNumber,
           rawLine,
           createdDate,
-          focusDate
+          focusDate,
+          dueDate
         });
       });
     }

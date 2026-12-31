@@ -1,9 +1,9 @@
 {
   "id": "deck-home",
   "name": "Deck homepage",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.7.2",
-  "description": "A personal homepage with daily focus, pinned notes, tasks, moments, reminders, and content collection.",
+  "description": "A personal homepage with custom layouts, team updates, task due dates, daily focus, and quick capture.",
   "author": "bigmanbaron",
   "isDesktopOnly": false
 }

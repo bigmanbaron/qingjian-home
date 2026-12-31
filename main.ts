@@ -4,6 +4,7 @@ import {
   htmlToMarkdown,
   ItemView,
   MarkdownView,
+  Modal,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -27,6 +28,50 @@ function asyncEvent<T extends Event>(handler: (event: T) => Promise<void>): (eve
 
 const VIEW_TYPE = "qingjian-home-view";
 const FOCUS_LIMIT = 3;
+const MODULES = [
+  ["focus", "今日重点"], ["pins", "常用笔记"], ["tasks", "待办清单"],
+  ["team", "团队动态"], ["moments", "每日瞬间"], ["reminders", "定时提醒"],
+  ["quick", "快捷入口"], ["quality", "优质内容收集"], ["recent", "最近笔记"]
+] as const;
+type ModuleId = typeof MODULES[number][0];
+type TaskFilter = "all" | Priority | "today" | "week" | "overdue";
+const MODULE_IDS = MODULES.map(([id]) => id);
+const DUE_MARKER = /\s*<!--\s*deck-due:(\d{4}-\d{2}-\d{2})\s*-->\s*$/;
+const TASK_META = /\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/;
+
+function validDateKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(12, 0, 0, 0);
+  return year >= 1000 && dateKey(date) === value;
+}
+function getDueDate(line: string): string | undefined {
+  const value = line.replace(FOCUS_MARKER, "").replace(TASK_META, "").match(DUE_MARKER)?.[1];
+  return validDateKey(value) ? value : undefined;
+}
+function setDueMarker(line: string, due: string | null): string {
+  const ending = line.endsWith("\r") ? "\r" : "";
+  let raw = ending ? line.slice(0, -1) : line;
+  const focus = raw.match(FOCUS_MARKER)?.[0] ?? "";
+  raw = raw.replace(FOCUS_MARKER, "");
+  const meta = raw.match(TASK_META)?.[0] ?? "";
+  raw = raw.replace(TASK_META, "").replace(DUE_MARKER, "");
+  return raw + (due ? ` <!-- deck-due:${due} -->` : "") + meta + focus + ending;
+}
+function moduleOrder(value: unknown): ModuleId[] {
+  const ids = Array.isArray(value) ? value.filter((v): v is ModuleId => MODULE_IDS.includes(v as ModuleId)) : [];
+  return [...new Set([...ids, ...MODULE_IDS])];
+}
+function moduleSelection(value: unknown): ModuleId[] {
+  return Array.isArray(value) ? [...new Set(value.filter((v): v is ModuleId => MODULE_IDS.includes(v as ModuleId)))] : [];
+}
+function weekEnd(now: Date): string {
+  const end = new Date(now);
+  end.setDate(end.getDate() + (7 - end.getDay()) % 7);
+  return dateKey(end);
+}
 const FOCUS_MARKER = /\s*<!--\s*deck-focus:(\d{4}-\d{2}-\d{2})\s*-->\s*$/;
 
 
@@ -51,6 +96,7 @@ interface VaultTask {
   rawLine: string;
   createdDate: string;
   focusDate?: string;
+  dueDate?: string;
 }
 
 interface CompletedTask {
@@ -84,6 +130,11 @@ interface HomeSettings {
   taskInboxPath: string;
   completedTasksPath: string;
   qualityContentFolder: string;
+  moduleOrder: ModuleId[];
+  hiddenModules: ModuleId[];
+  collapsedModules: ModuleId[];
+  compact: boolean;
+  teamFolders: string[];
 }
 
 interface HomeData {
@@ -112,7 +163,12 @@ const DEFAULT_DATA: HomeData = {
     dailyNotesFolder: "日记",
     taskInboxPath: "待办收集.md",
     completedTasksPath: "10_已完成待办/已完成待办.md",
-    qualityContentFolder: "11_优质内容收集"
+    qualityContentFolder: "11_优质内容收集",
+    moduleOrder: [...MODULE_IDS],
+    hiddenModules: [],
+    collapsedModules: [],
+    compact: true,
+    teamFolders: []
   }
 };
 
@@ -184,9 +240,35 @@ class FocusPicker extends FuzzySuggestModal<VaultTask> {
   onChooseItem(task: VaultTask): void { this.choose(task); }
 }
 
+class DueDateModal extends Modal {
+  constructor(app: App, private task: VaultTask, private save: (due: string | null) => Promise<void>) { super(app); }
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle("待办截止日期");
+    contentEl.createEl("p", { text: this.task.text });
+    const input = contentEl.createEl("input", { type: "date", attr: { "aria-label": "截止日期" } });
+    input.value = this.task.dueDate ?? "";
+    const buttons = contentEl.createDiv({ cls: "qj-inline-actions" });
+    const clear = buttons.createEl("button", { text: "清除截止日" });
+    const apply = buttons.createEl("button", { text: "保存", cls: "mod-cta" });
+    const commit = async (due: string | null): Promise<void> => {
+      if (due !== null && !validDateKey(due)) { new Notice("请选择有效日期"); return; }
+      clear.disabled = true; apply.disabled = true;
+      try { await this.save(due); this.close(); }
+      finally { clear.disabled = false; apply.disabled = false; }
+    };
+    clear.addEventListener("click", asyncEvent(async () => commit(null)));
+    apply.addEventListener("click", asyncEvent(async () => commit(input.value || null)));
+  }
+  onClose(): void { this.contentEl.empty(); }
+}
 class QingjianHomeView extends ItemView {
   plugin: QingjianHomePlugin;
-  private taskFilter: "all" | Priority = "all";
+  private taskFilter: TaskFilter = "all";
+  private editLayout = false;
+  private showAllTeam = false;
+  private layoutBusy = false;
   private showCompletedTasks = false;
   private showAllRecent = false;
   private drafts = new Map<string, string>();
@@ -218,22 +300,63 @@ class QingjianHomeView extends ItemView {
     root.addClass("qingjian-home");
 
     this.renderHeader(root);
-    const top = root.createDiv({ cls: "qj-grid qj-top-grid" });
-    this.renderFocus(top);
-    this.renderPins(top);
-    const grid = root.createDiv({ cls: "qj-grid" });
-    const main = grid.createDiv({ cls: "qj-column qj-column-main" });
-    const side = grid.createDiv({ cls: "qj-column qj-column-side" });
+    root.toggleClass("qj-compact", this.plugin.data.settings.compact);
+    if (this.editLayout) this.renderLayoutEditor(root);
+    const grid = root.createDiv({ cls: "qj-grid qj-module-grid" });
+    const settings = this.plugin.data.settings;
+    const renderers: Record<ModuleId, (parent: HTMLElement) => void> = {
+      focus: p => this.renderFocus(p), pins: p => this.renderPins(p),
+      tasks: p => this.renderTasks(p), team: p => this.renderTeam(p),
+      moments: p => this.renderMoments(p), reminders: p => this.renderReminders(p),
+      quick: p => this.renderQuickActions(p), quality: p => this.renderQualityContent(p),
+      recent: p => this.renderRecent(p)
+    };
+    for (const id of settings.moduleOrder) {
+      if (settings.hiddenModules.includes(id)) continue;
+      const wrapper = grid.createDiv({ cls: "qj-module" });
+      wrapper.dataset.module = id;
+      renderers[id](wrapper);
+    }
+    if (!grid.children.length) this.emptyState(grid, "所有模块已隐藏，点击「布局」恢复显示");
+  }
 
-    const modules = [
-      { column: main, render: () => this.renderTasks(main) },
-      { column: main, render: () => this.renderMoments(main) },
-      { column: side, render: () => this.renderReminders(side) },
-      { column: side, render: () => this.renderQuickActions(side) },
-      { column: side, render: () => this.renderQualityContent(side) },
-      { column: side, render: () => this.renderRecent(side) }
-    ];
-    modules.forEach((module) => module.render());
+  private async changeLayout(change: () => void): Promise<void> {
+    if (this.layoutBusy) return;
+    this.layoutBusy = true;
+    try { change(); await this.plugin.persist(); }
+    finally { this.layoutBusy = false; }
+  }
+
+  private renderLayoutEditor(root: HTMLElement): void {
+    const settings = this.plugin.data.settings;
+    const panel = root.createDiv({ cls: "qj-card qj-layout-editor" });
+    panel.createEl("h2", { text: "首页布局" });
+    const rows = panel.createDiv({ cls: "qj-layout-list" });
+    settings.moduleOrder.forEach((id, index) => {
+      const row = rows.createDiv({ cls: "qj-layout-row" });
+      const name = MODULES.find(([key]) => key === id)?.[1] ?? id;
+      const toggle = row.createEl("input", { type: "checkbox", attr: { "aria-label": `显示${name}` } });
+      toggle.checked = !settings.hiddenModules.includes(id);
+      toggle.addEventListener("change", asyncEvent(async () => this.changeLayout(() => {
+        settings.hiddenModules = toggle.checked ? settings.hiddenModules.filter(x => x !== id) : [...settings.hiddenModules, id];
+      })));
+      row.createSpan({ text: name });
+      for (const [offset, label] of [[-1, "上移"], [1, "下移"]] as const) {
+        const button = row.createEl("button", { text: offset < 0 ? "↑" : "↓", attr: { "aria-label": `${label}${name}` } });
+        button.disabled = index + offset < 0 || index + offset >= settings.moduleOrder.length;
+        button.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+          const order = [...settings.moduleOrder];
+          const pos = order.indexOf(id);
+          if (pos + offset < 0 || pos + offset >= order.length) return;
+          [order[pos], order[pos + offset]] = [order[pos + offset], order[pos]];
+          settings.moduleOrder = order;
+        })));
+      }
+    });
+    const restore = panel.createEl("button", { text: "恢复默认布局", cls: "qj-dashboard-add" });
+    restore.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+      settings.moduleOrder = [...MODULE_IDS]; settings.hiddenModules = []; settings.collapsedModules = [];
+    })));
   }
 
   private renderHeader(root: HTMLElement): void {
@@ -251,8 +374,15 @@ class QingjianHomeView extends ItemView {
         weekday: "long"
       }).format(now)}`
     });
-    const todayButton = header.createEl("button", { text: "打开今日日记", cls: "qj-primary" });
-    todayButton.addEventListener("click", () => void this.plugin.openDailyNote(now));
+    const actions = header.createDiv({ cls: "qj-header-actions" });
+    const todayButton = actions.createEl("button", { text: "今日日记", cls: "qj-primary" });
+    todayButton.addEventListener("click", asyncEvent(async () => this.plugin.openDailyNote(now)));
+    const density = actions.createEl("button", { text: this.plugin.data.settings.compact ? "紧凑" : "标准", attr: { "aria-label": "切换紧凑模式", "aria-pressed": String(this.plugin.data.settings.compact) } });
+    density.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+      this.plugin.data.settings.compact = !this.plugin.data.settings.compact;
+    })));
+    const layout = actions.createEl("button", { text: this.editLayout ? "完成" : "布局", attr: { "aria-expanded": String(this.editLayout) } });
+    layout.addEventListener("click", () => { this.editLayout = !this.editLayout; this.render(); });
   }
 
   private card(parent: HTMLElement, title: string, subtitle?: string): HTMLElement {
@@ -261,7 +391,20 @@ class QingjianHomeView extends ItemView {
     const text = heading.createDiv();
     text.createEl("h2", { text: title });
     if (subtitle) text.createSpan({ text: subtitle });
-    return card;
+    const id = parent.dataset.module as ModuleId | undefined;
+    const collapsed = !!id && this.plugin.data.settings.collapsedModules.includes(id);
+    const body = card.createDiv({ cls: "qj-card-body" });
+    body.hidden = collapsed;
+    if (id) {
+      const collapse = heading.createEl("button", { text: collapsed ? "展开" : "收起", cls: "qj-collapse", attr: {
+        "aria-expanded": String(!collapsed), "aria-label": `${collapsed ? "展开" : "收起"}${title}`
+      } });
+      collapse.addEventListener("click", asyncEvent(async () => this.changeLayout(() => {
+        const settings = this.plugin.data.settings;
+        settings.collapsedModules = collapsed ? settings.collapsedModules.filter(x => x !== id) : [...settings.collapsedModules, id];
+      })));
+    }
+    return body;
   }
 
   private renderFocus(parent: HTMLElement): void {
@@ -284,7 +427,7 @@ class QingjianHomeView extends ItemView {
       const link = body.createEl("button", { cls: "qj-dashboard-link", text: task.text });
       link.setAttr("title", task.path);
       link.addEventListener("click", asyncEvent(async () => this.plugin.openTaskSource(task)));
-      body.createDiv({ cls: "qj-muted", text: task.priority === "urgent" ? "急" : "缓" });
+      body.createDiv({ cls: "qj-muted", text: (task.priority === "urgent" ? "急" : "缓") + (task.dueDate ? ` · 截止 ${task.dueDate}` : "") });
       const remove = row.createEl("button", { cls: "qj-dashboard-action", text: "取消" });
       remove.setAttr("aria-label", "取消今日重点");
       remove.addEventListener("click", asyncEvent(async () => this.plugin.setTaskFocus(task, false)));
@@ -384,19 +527,29 @@ class QingjianHomeView extends ItemView {
     const input = form.createEl("input", { type: "text", placeholder: "添加一项待办…" });
     this.bindDraft(input, "task-text");
     const add = form.createEl("button", { text: "添加", cls: "qj-primary" });
+    const deadlineRow = card.createDiv({ cls: "qj-deadline-row" });
+    deadlineRow.createSpan({ text: "截止日期（可选）", cls: "qj-muted" });
+    const deadline = deadlineRow.createEl("input", { type: "date", attr: { "aria-label": "新待办截止日期" } });
+    this.bindDraft(deadline, "task-due");
     const submit = async (): Promise<void> => {
       const text = input.value.trim();
       if (!text) return;
-      this.clearDraft("task-text");
-      await this.plugin.addTask(text, priorityButton.dataset.priority === "later" ? "later" : "urgent");
+      const due = deadline.value || undefined;
+      if (due && !validDateKey(due)) { new Notice("请选择有效的截止日期"); return; }
+      add.disabled = true;
+      try {
+        await this.plugin.addTask(text, priorityButton.dataset.priority === "later" ? "later" : "urgent", due);
+        this.clearDraft("task-text", "task-due");
+        this.render();
+      } finally { add.disabled = false; }
     };
-    add.addEventListener("click", () => void submit());
+    add.addEventListener("click", asyncEvent(async () => { if (!add.disabled) await submit(); }));
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void submit();
+      if (event.key === "Enter" && !add.disabled) void submit().catch(reportAsyncError);
     });
 
     const filters = card.createDiv({ cls: "qj-filters" });
-    ([{ key: "all", label: "全部" }, { key: "urgent", label: "急" }, { key: "later", label: "缓" }] as const).forEach(({ key, label }) => {
+    ([{ key: "all", label: "全部" }, { key: "urgent", label: "急" }, { key: "later", label: "缓" }, { key: "today", label: "今日到期" }, { key: "week", label: "本周" }, { key: "overdue", label: "逾期" }] as const).forEach(({ key, label }) => {
       const button = filters.createEl("button", { text: label });
       button.toggleClass("is-active", this.taskFilter === key);
       button.addEventListener("click", () => {
@@ -414,7 +567,17 @@ class QingjianHomeView extends ItemView {
       this.render();
     });
 
-    const tasks = this.plugin.vaultTasks.filter((task) => this.taskFilter === "all" || task.priority === this.taskFilter);
+    const today = dateKey(new Date());
+    const end = weekEnd(new Date());
+    const tasks = this.plugin.vaultTasks.filter(task => {
+      switch (this.taskFilter) {
+        case "all": return true;
+        case "urgent": case "later": return task.priority === this.taskFilter;
+        case "today": return task.dueDate === today;
+        case "week": return !!task.dueDate && task.dueDate >= today && task.dueDate <= end;
+        case "overdue": return !!task.dueDate && task.dueDate < today;
+      }
+    });
     if (!tasks.length) this.emptyState(list, "这里很清爽，暂时没有待办");
     tasks.forEach((task) => {
       const row = list.createDiv({ cls: `qj-list-item${task.completed ? " is-complete" : ""}` });
@@ -435,6 +598,10 @@ class QingjianHomeView extends ItemView {
       taskText.setAttr("title", `打开来源：${task.path}`);
       taskText.addEventListener("click", () => void this.plugin.openTaskSource(task));
       body.createDiv({ text: `创建 ${task.createdDate}${task.focusDate === dateKey(new Date()) ? " · 今日重点" : ""}`, cls: "qj-muted qj-task-date" });
+      const dueButton = body.createEl("button", { text: task.dueDate ? `${task.dueDate < today ? "逾期" : "截止"} ${task.dueDate}` : "+ 截止日期",
+        cls: `qj-due-chip${task.dueDate && task.dueDate < today ? " is-overdue" : ""}` });
+      dueButton.setAttr("aria-label", `编辑截止日期：${task.text}`);
+      dueButton.addEventListener("click", () => new DueDateModal(this.app, task, due => this.plugin.setTaskDue(task, due)).open());
       const remove = row.createEl("button", { text: "×", cls: "qj-icon-button" });
       remove.setAttr("aria-label", "删除待办");
       remove.addEventListener("click", asyncEvent(async () => {
@@ -591,7 +758,6 @@ class QingjianHomeView extends ItemView {
     const actions = card.createDiv({ cls: "qj-quick-grid" });
     const items = [
       { label: "新建笔记", action: () => void this.plugin.createQuickNote() },
-      { label: "今日日记", action: () => void this.plugin.openDailyNote(new Date()) },
       { label: "搜索", action: () => this.executeCommand("global-search:open") },
       { label: "命令面板", action: () => this.executeCommand("command-palette:open") }
     ];
@@ -654,9 +820,58 @@ class QingjianHomeView extends ItemView {
     }));
   }
 
+  private teamFiles(): TFile[] {
+    const folders = this.plugin.data.settings.teamFolders;
+    return this.app.vault.getMarkdownFiles().filter(file => folders.some(folder => file.path.startsWith(folder + "/")))
+      .sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
+  }
+
+  private renderTeam(parent: HTMLElement): void {
+    const folders = this.plugin.data.settings.teamFolders;
+    const files = this.teamFiles();
+    const card = this.card(parent, "团队动态", "指定文件夹 · 最近修改");
+    const controls = card.createDiv({ cls: "qj-team-sources" });
+    for (const folder of folders) {
+      const row = controls.createDiv({ cls: "qj-team-source" });
+      row.createSpan({ text: folder + (this.app.vault.getAbstractFileByPath(folder) instanceof TFolder ? "" : "（不存在）"), cls: "qj-muted" });
+      const remove = row.createEl("button", { text: "移除", cls: "qj-dashboard-action", attr: { "aria-label": `移除动态来源 ${folder}` } });
+      remove.addEventListener("click", asyncEvent(async () => {
+        this.plugin.data.settings.teamFolders = this.plugin.data.settings.teamFolders.filter(p => p !== folder);
+        await this.plugin.persist();
+      }));
+    }
+    const choose = controls.createEl("button", { text: "+ 选择动态文件夹", cls: "qj-dashboard-add" });
+    choose.addEventListener("click", () => new NotePicker(this.app, file => {
+      if (!(file instanceof TFolder) || this.plugin.data.settings.teamFolders.includes(file.path)) return;
+      this.plugin.data.settings.teamFolders.push(file.path);
+      void this.plugin.persist().catch(reportAsyncError);
+    }, "选择团队动态文件夹…", file => file instanceof TFolder && !folders.includes(file.path)).open());
+    if (!folders.length) { this.emptyState(card, "选择团队简报、项目笔记所在文件夹后自动显示更新"); return; }
+    const list = card.createDiv({ cls: "qj-recent qj-team-list" });
+    if (!files.length) this.emptyState(list, "所选文件夹暂无笔记");
+    for (const file of (this.showAllTeam ? files : files.slice(0, 4))) {
+      const button = list.createEl("button", { cls: "qj-recent-note" });
+      button.setAttr("title", file.path);
+      button.createSpan({ text: file.basename, cls: "qj-recent-title" });
+      button.createSpan({ text: `${file.parent?.path ?? ""} · ${displayTime(file.stat.mtime)}`, cls: "qj-recent-time" });
+      button.addEventListener("click", asyncEvent(async () => {
+        const current = this.app.vault.getAbstractFileByPath(file.path);
+        if (current instanceof TFile) await this.app.workspace.getLeaf(false).openFile(current);
+        else new Notice("笔记已移动或删除");
+      }));
+    }
+    if (files.length > 4) {
+      const toggle = card.createEl("button", { cls: "qj-recent-toggle", text: this.showAllTeam ? "Less / 收起" : `More / 更多（${files.length - 4}）`, attr: { "aria-expanded": String(this.showAllTeam) } });
+      toggle.addEventListener("click", () => { this.showAllTeam = !this.showAllTeam; this.render(); });
+    } else this.showAllTeam = false;
+  }
+
   private renderRecent(parent: HTMLElement): void {
-    const card = this.card(parent, "最近笔记");
-    const files = [...this.app.vault.getMarkdownFiles()].sort((a, b) =>
+    const settings = this.plugin.data.settings;
+    const separateTeam = !settings.hiddenModules.includes("team") && settings.teamFolders.length > 0;
+    const excluded = separateTeam ? new Set(this.teamFiles().map(file => file.path)) : new Set<string>();
+    const card = this.card(parent, "最近笔记", separateTeam ? "不重复显示团队动态来源" : undefined);
+    const files = this.app.vault.getMarkdownFiles().filter(file => !excluded.has(file.path)).sort((a, b) =>
       b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
     const list = card.createDiv({ cls: "qj-recent" });
     const limit = 4;
@@ -801,7 +1016,13 @@ export default class QingjianHomePlugin extends Plugin {
       moments: saved?.moments ?? [],
       reminders: saved?.reminders ?? [],
       pinnedPaths: Array.isArray(saved?.pinnedPaths) ? [...new Set(saved.pinnedPaths.filter(path => typeof path === "string" && path.length > 0 && path !== "/"))] : [],
-      settings: { ...DEFAULT_DATA.settings, ...(saved?.settings ?? {}) }
+      settings: { ...DEFAULT_DATA.settings, ...(saved?.settings ?? {}),
+        moduleOrder: moduleOrder(saved?.settings?.moduleOrder),
+        hiddenModules: moduleSelection(saved?.settings?.hiddenModules),
+        collapsedModules: moduleSelection(saved?.settings?.collapsedModules),
+        compact: typeof saved?.settings?.compact === "boolean" ? saved.settings.compact : true,
+        teamFolders: Array.isArray(saved?.settings?.teamFolders) ? [...new Set(saved.settings.teamFolders.filter(p => typeof p === "string" && p.trim() && p !== "/"))] : []
+      }
     };
 
     this.registerView(VIEW_TYPE, (leaf) => new QingjianHomeView(leaf, this));
@@ -956,8 +1177,13 @@ export default class QingjianHomePlugin extends Plugin {
       return path;
     });
     const unique = [...new Set(next)];
-    if (JSON.stringify(unique) === JSON.stringify(this.data.pinnedPaths)) return;
+    const folders = [...new Set(this.data.settings.teamFolders.map(path => {
+      if (file instanceof TFolder && (path === oldPath || path.startsWith(oldPath + "/"))) return file.path + path.slice(oldPath.length);
+      return path;
+    }))];
+    if (JSON.stringify(unique) === JSON.stringify(this.data.pinnedPaths) && JSON.stringify(folders) === JSON.stringify(this.data.settings.teamFolders)) return;
     this.data.pinnedPaths = unique;
+    this.data.settings.teamFolders = folders;
     await this.persist();
   }
 
@@ -1023,12 +1249,21 @@ export default class QingjianHomePlugin extends Plugin {
     throw lastError instanceof Error ? lastError : new Error("无法访问源站");
   }
 
-  async addTask(text: string, priority: Priority): Promise<void> {
+  async addTask(text: string, priority: Priority, dueDate?: string): Promise<void> {
+    if (dueDate && !validDateKey(dueDate)) throw new Error("Invalid due date");
     const path = this.asMarkdownPath(this.data.settings.taskInboxPath);
     const file = await this.getOrCreateFile(path, "# 待办收集\n");
     const createdDate = dateKey(new Date());
-    await this.app.vault.append(file, `\n- [ ] ${text.replace(/\n/g, " ")}（创建：${createdDate}） <!-- qj:${priority} created:${createdDate} -->`);
+    await this.app.vault.process(file, content => content + (content.includes("\r\n") ? "\r\n" : "\n") + `- [ ] ${text.replace(/\n/g, " ")}（创建：${createdDate}）${dueDate ? ` <!-- deck-due:${dueDate} -->` : ""} <!-- qj:${priority} created:${createdDate} -->`);
     await this.scanVaultTasks();
+  }
+
+  async setTaskDue(task: VaultTask, due: string | null): Promise<void> {
+    if (due !== null && !validDateKey(due)) throw new Error("Invalid due date");
+    if (this.focusBusy || this.completingTask) { new Notice("正在更新待办，请稍候"); return; }
+    this.focusBusy = true;
+    try { await this.changeTaskLine(task, line => setDueMarker(line, due)); }
+    finally { this.focusBusy = false; }
   }
 
   async updateTask(task: VaultTask, changes: { priority?: Priority }): Promise<void> {
@@ -1060,7 +1295,7 @@ export default class QingjianHomePlugin extends Plugin {
       const completedDate = dateKey(new Date());
       const path = this.asMarkdownPath(this.data.settings.completedTasksPath);
       const file = await this.getOrCreateFile(path, "# 已完成待办\n");
-      await this.app.vault.append(file, `\n- [x] ${task.text.replace(/\n/g, " ")}（创建：${task.createdDate}；完成：${completedDate}）`);
+      await this.app.vault.process(file, content => content + (content.includes("\r\n") ? "\r\n" : "\n") + `- [x] ${task.text.replace(/\n/g, " ")}${task.dueDate ? `（截止：${task.dueDate}）` : ""}（创建：${task.createdDate}；完成：${completedDate}）`);
       try {
         const removed = await this.changeTaskLine(task, () => null);
         if (removed) new Notice(`已归档到 ${path}`);
@@ -1320,7 +1555,8 @@ export default class QingjianHomePlugin extends Plugin {
         const focusDate = rawLine.match(FOCUS_MARKER)?.[1];
         const metadata = rawLine.match(/<!--\s*qj:(urgent|later)(?:\s+created:(\d{4}-\d{2}-\d{2}))?\s*-->/);
         const priority: Priority = metadata?.[1] === "urgent" ? "urgent" : "later";
-        const withoutMetadata = match[2].replace(FOCUS_MARKER, "").replace(/\s*<!--\s*qj:(?:urgent|later)(?:\s+created:\d{4}-\d{2}-\d{2})?\s*-->\s*$/, "").trim();
+        const dueDate = getDueDate(rawLine);
+        const withoutMetadata = match[2].replace(FOCUS_MARKER, "").replace(TASK_META, "").replace(DUE_MARKER, "").trim();
         const visibleDate = withoutMetadata.match(/（创建：(\d{4}-\d{2}-\d{2})）\s*$/);
         const createdDate = metadata?.[2] || visibleDate?.[1] || dateKey(new Date(file.stat.ctime));
         const text = withoutMetadata.replace(/\s*（创建：\d{4}-\d{2}-\d{2}）\s*$/, "").trim();
@@ -1333,7 +1569,8 @@ export default class QingjianHomePlugin extends Plugin {
           lineNumber,
           rawLine,
           createdDate,
-          focusDate
+          focusDate,
+          dueDate
         });
       });
     }
